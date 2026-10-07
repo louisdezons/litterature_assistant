@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+import hashlib
+from pathlib import Path
+import re
+from zoneinfo import ZoneInfo
+
+import pymupdf
+
+from .agent import ANALYSIS_VERSION, CallBudget, CodexAgent, preview_papers, read_paper
+from .core import PipelineError, digest, load_json, run_lock, save_json, update_note
+from .documents import crop_visual, extract, fetch_pdf
+from .digests import is_collection_day, reconcile_calendar, replace_digest
+from .scholar import cli_json, ensure_session, normalize_digest
+from .notes import daily_notes
+from .review import saved_pdf, purge_discarded
+
+
+PROMPT_VERSION = "2026-09-24-v1"
+
+
+def reading_order(state):
+    """Newest digest first, preserving recommendations and sharing repeated readings."""
+    keys = [key for day in sorted(state["digests"], reverse=True) for key in state["digests"][day]]
+    return list(dict.fromkeys(keys))
+
+
+def thesis_context(cfg):
+    path = cfg["thesis_file"]
+    return path.read_text() if path.exists() else "No thesis context provided. Do not assess relevance."
+
+
+def run(cfg: dict, end: date, *, fixture: Path | None = None, collect_only=False,
+        reanalyze=False, agent=None, collect=True, only_day=None) -> dict:
+    with run_lock(cfg["data_dir"]):
+        return _run(cfg, end, fixture=fixture, collect_only=collect_only,
+                    reanalyze=reanalyze, agent=agent, collect=collect, only_day=only_day)
+
+
+def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, only_day=None):
+    state_path = cfg["data_dir"] / "state.json"
+    state = load_json(state_path, {"papers": {}, "digests": {}, "last_collection": None})
+    reconcile_calendar(cfg, state)
+    if only_day and only_day not in state["digests"]:
+        raise PipelineError("No saved digest for the selected day. Add a paper or collect the day first.")
+    errors = []
+    purge_discarded(cfg, state)
+    if not collect:
+        dates = []
+    elif fixture:
+        dates = [end] if is_collection_day(end.isoformat()) else []
+    else:
+        first = end - timedelta(days=cfg["lookback_days"] - 1)
+        if state["last_collection"]:
+            first = min(first, date.fromisoformat(state["last_collection"]))
+        dates = [first + timedelta(days=n) for n in range((end - first).days + 1)]
+        dates = [day for day in dates if is_collection_day(day.isoformat())]
+    if dates and not fixture:
+        ensure_session(cfg)
+    for day in dates:
+        try:
+            payload = load_json(fixture) if fixture else cli_json(cfg["root"], "digest", "--date", day.strftime("%m-%d-%Y"))
+            papers = normalize_digest(payload)
+            recommendation_count = cfg["scholar_inbox"]["recommendation_count"]
+            if recommendation_count:
+                papers = papers[:recommendation_count]
+            keys = []
+            for paper in papers:
+                key = paper["key"]
+                keys.append(key)
+                if key not in state["papers"]:
+                    state["papers"][key] = {"paper": paper, "status": "queued"}
+                elif state["papers"][key]["status"] != "discarded":
+                    if not paper.get("scholar_id"):
+                        paper["scholar_id"] = state["papers"][key]["paper"].get("scholar_id", "")
+                    state["papers"][key]["paper"] = paper
+            replace_digest(cfg, state, day.isoformat(), keys)
+            save_json(cfg["data_dir"] / "digests" / f"{day.isoformat()}.json",
+                      [p for p in papers if state["papers"][p["key"]]["status"] != "discarded"])
+            save_json(state_path, state)
+        except PipelineError as error:
+            errors.append(f"{day}: {error}")
+    if not errors and not fixture and collect:
+        previous = state["last_collection"] or end.isoformat()
+        state["last_collection"] = max(previous, end.isoformat())
+    agent = agent or CodexAgent(cfg)
+    thesis = thesis_context(cfg)
+    processed = 0
+    reached_budget = False
+    preview_errors = []
+    if not collect_only:
+        # Publish useful, explicitly provisional descriptions before lengthy PDF reading.
+        for day in sorted(state["digests"], reverse=True):
+            if only_day and day != only_day:
+                continue
+            papers = [state["papers"][key]["paper"] for key in state["digests"][day]
+                      if state["papers"][key]["status"] != "discarded"
+                      and not state["papers"][key].get("result")
+                      and not state["papers"][key].get("preview")
+                      and state["papers"][key]["paper"].get("abstract", "").strip()]
+            if not papers:
+                continue
+            try:
+                for key, preview in preview_papers(agent, papers, thesis, cfg["language"]).items():
+                    state["papers"][key]["preview"] = preview
+            except CallBudget:
+                reached_budget = True
+                break
+            except PipelineError as error:
+                preview_errors.append(f"{day}: {error}")
+            save_json(state_path, state)
+            daily_notes(cfg, state)
+    for key in reading_order(state):
+        record = state["papers"][key]
+        if record["status"] == "discarded" or (only_day and key not in state["digests"].get(only_day, [])):
+            continue
+        if record["status"] == "complete" and record.get("result", {}).get("analysis_version") == ANALYSIS_VERSION and not reanalyze:
+            # Regenerate missing notes without re-running Codex.
+            continue
+        if collect_only:
+            continue
+        limit = cfg["max_papers_per_run"]
+        if reached_budget or (limit and processed >= limit):
+            continue
+        processed += 1
+        paper = record["paper"]
+        folder = cfg["data_dir"] / "papers" / key
+        try:
+            local_pdf = saved_pdf(cfg, key)
+            pdf = local_pdf.read_bytes() if local_pdf else fetch_pdf(paper["pdf_url"], None, cfg)
+            pages = extract(pdf, folder / "pages", cfg["max_pdf_pages"])
+            fingerprint = digest({"pdf": hashlib.sha256(pdf).hexdigest(), "thesis": thesis,
+                                  "agent": cfg["agent"], "language": cfg["language"], "prompt": PROMPT_VERSION})[:24]
+            result = read_paper(agent, paper, pages, folder, thesis, fingerprint, cfg["language"])
+            (folder / "visuals").mkdir(exist_ok=True)
+            for visual in result["visuals"]:
+                crop_visual(pdf, visual, folder / "visuals" / f"{visual['id']}.png")
+            record.update(status="complete", result=result, fingerprint=fingerprint)
+            record.pop("error", None)
+        except CallBudget as error:
+            record.update(status="pending", error=str(error))
+            reached_budget = True
+        except PipelineError as error:
+            record.update(status="pending", error=str(error))
+        except Exception as error:
+            # Do not swallow per-paper failures, but continue the remaining papers.
+            record.update(status="pending", error=f"Processing failed ({type(error).__name__}); retry or inspect this paper locally.")
+        save_json(state_path, state)
+        # Publish each completed/pending result immediately, even if a later paper fails.
+        daily_notes(cfg, state)
+    save_json(state_path, state)
+    daily_notes(cfg, state)
+    active = [state["papers"][key] for key in reading_order(state)]
+    pending = sum(r["status"] not in ("complete", "discarded") for r in active)
+    discarded = sum(r["status"] == "discarded" for r in active)
+    report = {"date": end.isoformat(), "papers_known": len(state["papers"]), "papers_attempted": processed,
+              "papers_active": len(active), "complete": len(active) - pending - discarded, "pending": pending, "discarded": discarded,
+              "agent_calls": agent.calls, "collection_errors": errors, "budget_reached": reached_budget,
+              "preview_errors": preview_errors,
+              "updated_at": datetime.now(ZoneInfo(cfg["timezone"])).isoformat()}
+    save_json(cfg["data_dir"] / "last-run.json", report)
+    return report

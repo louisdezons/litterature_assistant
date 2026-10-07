@@ -1,0 +1,412 @@
+"""Local browser review app; Markdown remains the source of displayed notes."""
+from __future__ import annotations
+
+from datetime import date
+import errno
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import unicodedata
+from urllib.parse import parse_qs, unquote, urlparse
+import webbrowser
+
+import httpx
+from markdown_it import MarkdownIt
+from mdit_py_plugins.dollarmath import dollarmath_plugin
+
+from .core import START, END, PipelineError, digest, load_json, run_lock
+from .notes import daily_notes
+from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
+from .personal_notes import (PERSONAL_START, PERSONAL_END, discover_notes, find_note,
+                             summary_with_personal, sync_personal_digests)
+from .favourites import catalogue, favourite_data, note_favourite_id, set_favourite
+
+STATIC = Path(__file__).parent / "static"
+
+
+def read_state(cfg):
+    return load_json(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
+
+
+def reading_days(cfg):
+    # Discover edits immediately without waiting for a scheduled model run.
+    discovered = discover_notes(cfg)
+    try:
+        with run_lock(cfg["data_dir"]):
+            discovered = sync_personal_digests(cfg)
+    except PipelineError as error:
+        if "already active" not in str(error):
+            raise
+    return sorted(set(read_state(cfg)["digests"]) | {d for d, notes in discovered.items() if notes}, reverse=True)
+
+
+def search_titles(cfg, query):
+    """Find current readings across all days, without reading or rewriting summaries."""
+    def normalize(text):
+        text = unicodedata.normalize("NFKD", text.casefold())
+        return " ".join(re.findall(r"\w+", "".join(c for c in text if not unicodedata.combining(c))))
+
+    query = normalize(query[:200].strip())
+    if not query:
+        return {"results": [], "total": 0}
+    entries, _ = catalogue(cfg, read_state(cfg), discover_notes(cfg))
+    matches = []
+    for identifier, entry in entries.items():
+        if not entry["sources"]:
+            continue
+        titles = [normalize(entry["title"])] + [normalize(s["title"]) for s in entry["sources"] if s.get("note")]
+        matching = [title for title in titles if all(word in title for word in query.split())]
+        if matching:
+            rank = min(0 if title == query else 1 if title.startswith(query) else 2 for title in matching)
+            matches.append((rank, {"id": identifier, **entry}))
+    matches.sort(key=lambda item: (item[0], item[1]["title"].casefold(), item[1]["id"]))
+    return {"results": [entry for _, entry in matches[:50]], "total": len(matches)}
+
+
+def render_math_token(renderer, tokens, index, options, env):
+    token = tokens[index]
+    display = token.type != "math_inline"
+    tag = "div" if token.block else "span"
+    # Keep TeX intact before Markdown can interpret underscores or backslashes.
+    # The browser typesets only these escaped, parser-created elements.
+    return (f'<{tag} class="tex-math" data-math-display="{str(display).lower()}">'
+            f'{escape(token.content.strip())}</{tag}>' + ("\n" if token.block else ""))
+
+
+def render_markdown(cfg, state, day, text):
+    """No raw HTML, executable links, remote images, or arbitrary local files."""
+    parser = MarkdownIt("commonmark", {"html": False}).enable("table")
+    parser.use(dollarmath_plugin, allow_labels=False, allow_space=True, allow_digits=False, double_inline=True)
+    for kind in ("math_inline", "math_inline_double", "math_block"):
+        parser.add_render_rule(kind, render_math_token)
+    parser.validateLink = lambda url: True  # Replaced below with an explicit allowlist.
+    tokens = parser.parse(text.replace(START, "").replace(END, "").replace(PERSONAL_START, "").replace(PERSONAL_END, ""))
+    manifest = load_json(cfg["data_dir"] / "note-paths.json", {}).get(day, {})
+    names = {v: k for k, v in manifest.items() if state["papers"].get(k, {}).get("status") != "discarded"}
+    personal = {n["filename"]: n for n in discover_notes(cfg).get(day, [])}
+    assets = {}
+    for note in personal.values():
+        if note.get("paper"):
+            pdf = saved_pdf(cfg, note["paper"]["key"])
+            if pdf:
+                assets[pdf.as_uri()] = f"/note-assets/{day}/{note['id']}/paper.pdf"
+    for key, record in state["papers"].items():
+        if record["status"] == "discarded":
+            continue
+        pdf = saved_pdf(cfg, key)
+        if pdf:
+            assets[pdf.as_uri()] = f"/assets/{key}/paper.pdf"
+        for visual in record.get("result", {}).get("visuals", []):
+            name = visual["id"] + ".png"
+            if re.fullmatch(r"visual-\d+\.png", name):
+                assets[(paper_folder(cfg, key) / "visuals" / name).as_uri()] = f"/assets/{key}/{name}"
+    def walk(items):
+        for token in items:
+            if token.type in ("link_open", "image"):
+                attr = "src" if token.type == "image" else "href"
+                url = token.attrGet(attr) or ""
+                parsed = urlparse(url)
+                base = url.split("#", 1)[0]
+                if base in assets:
+                    url = assets[base] + ("#" + parsed.fragment if parsed.fragment else "")
+                elif token.type == "image":
+                    # Do not trigger third-party image requests from imported Markdown.
+                    token.type, token.tag, token.content = "text", "", "[Image unavailable]"
+                    token.children = None
+                    continue
+                elif unquote(base) in names:
+                    url = f"#day={day}&paper={names[unquote(base)]}"
+                elif unquote(base).removeprefix("./") in personal:
+                    url = f"#day={day}&note={personal[unquote(base).removeprefix('./')]['id']}"
+                elif url.startswith("#"):
+                    pass
+                elif parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+                    token.attrSet("target", "_blank")
+                    token.attrSet("rel", "noopener noreferrer")
+                else:
+                    url = "#"
+                token.attrSet(attr, url)
+            if token.children:
+                walk(token.children)
+    walk(tokens)
+    return parser.renderer.render(tokens, parser.options, {})
+
+
+def day_data(cfg, day):
+    if date.fromisoformat(day).isoformat() != day:
+        raise PipelineError("Invalid day.")
+    state = read_state(cfg)
+    discovered = discover_notes(cfg)
+    notes = discovered.get(day, [])
+    favourites = {entry["id"] for entry in favourite_data(cfg, state, discovered)}
+    for note in notes:
+        note["favourite_id"] = note_favourite_id(note)
+        note["favourite"] = note["favourite_id"] in favourites
+    if day not in state["digests"] and not notes:
+        raise PipelineError("No digest for this day.")
+    summary = owned_note(cfg, day, "Summary.md")
+    papers, feedback = [], []
+    for key in state["digests"].get(day, []):
+        record = state["papers"][key]
+        paper = record["paper"]
+        if record.get("feedback", {}).get("status") in ("failed", "pending"):
+            feedback.append({"key": key, "title": paper.get("title", "Discarded paper"), **record["feedback"]})
+        if record["status"] == "discarded":
+            continue
+        result = record.get("result") or record.get("preview") or {}
+        papers.append({"key": key, "title": paper["title"], "status": record["status"],
+                       "favourite_id": "paper:" + key, "favourite": "paper:" + key in favourites,
+                       "priority": result.get("priority", "unknown"), "quality": result.get("quality"),
+                       "review": record.get("review", "unreviewed"), "saved": bool(saved_pdf(cfg, key)),
+                       "can_feedback": bool(paper.get("scholar_id") or paper.get("arxiv")), "feedback": record.get("feedback")})
+    text = summary.read_text() if summary.exists() else ""
+    text = summary_with_personal(cfg, day, text, notes)
+    return {"day": day, "papers": papers, "notes": notes, "feedback": feedback,
+            "can_analyze": bool(state["digests"].get(day)),
+            "summary": render_markdown(cfg, state, day, text)}
+
+
+def paper_data(cfg, day, key):
+    state = read_state(cfg)
+    if key not in state["digests"].get(day, []) or state["papers"][key]["status"] == "discarded":
+        raise PipelineError("Paper is unavailable for this day.")
+    name = load_json(cfg["data_dir"] / "note-paths.json", {}).get(day, {}).get(key)
+    if not name:
+        raise PipelineError("The paper note has not been generated yet.")
+    path = owned_note(cfg, day, name)
+    return {"html": render_markdown(cfg, state, day, path.read_text())}
+
+
+def note_data(cfg, day, identifier):
+    note = find_note(cfg, day, identifier)
+    text = owned_note(cfg, day, note["filename"]).read_text()
+    heading = "" if re.search(r"(?m)^#\s+", text) else f"<h1>{escape(note['title'])}</h1>"
+    return {"note": note, "html": heading + render_markdown(cfg, read_state(cfg), day, text)}
+
+
+class ReviewServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, cfg, port=8765, host="127.0.0.1"):
+        self.cfg = cfg
+        self.token = secrets.token_urlsafe(32)
+        self.job_lock = threading.Lock()
+        self.job = {"status": "idle"}
+        self.process = None
+        super().__init__((host, port), Handler)
+        self.origin = f"http://127.0.0.1:{self.server_port}"
+
+    def analyze(self, day):
+        if date.fromisoformat(day).isoformat() != day or day not in read_state(self.cfg)["digests"]:
+            raise PipelineError("Choose an existing day to analyze.")
+        with self.job_lock:
+            if self.job["status"] == "running":
+                raise PipelineError("An analysis is already active in this browser app.")
+            # Surface an external scheduler's active run before starting a job.
+            with run_lock(self.cfg["data_dir"]):
+                pass
+            self.job = {"status": "running", "day": day}
+            command = [sys.executable, "-m", "litterature_assistant.cli", "--config", str(self.cfg["config_path"]),
+                       "analyze", "--date", day]
+            try:
+                self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError:
+                self.job = {"status": "incomplete", "day": day, "message": "Analysis could not start. Retry when the local Python environment is available."}
+                raise
+            threading.Thread(target=self._finish_job, args=(self.process, day), daemon=True).start()
+            return self.job.copy()
+
+    def _finish_job(self, process, day):
+        process.communicate()
+        with self.job_lock:
+            self.job = {"status": "complete" if process.returncode == 0 else "incomplete", "day": day,
+                        "message": "Analysis finished." if process.returncode == 0 else "Some papers remain pending. Inspect their notes, then retry analysis."}
+
+    def server_close(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+        super().server_close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "LiteratureReview/0.2"
+
+    def log_message(self, *args):
+        pass  # No titles, account data, request bodies, or private paths in logs.
+
+    def respond(self, status, data, kind="application/json"):
+        payload = json.dumps(data).encode() if kind == "application/json" else data if isinstance(data, bytes) else data.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def allowed(self, write=False):
+        host = urlparse(self.server.origin).netloc
+        if self.headers.get("Host") != host or self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self.respond(403, {"error": "Open the app using its local browser address."})
+            return False
+        if write and (self.headers.get("Origin") != self.server.origin or
+                      not secrets.compare_digest(self.headers.get("X-Review-Token", ""), self.server.token)):
+            self.respond(403, {"error": "This action must come from the review app. Refresh the page."})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        try:
+            parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
+            cfg = self.server.cfg
+            if parsed.path == "/":
+                html = (STATIC / "index.html").read_text().replace("__TOKEN__", self.server.token)
+                self.respond(200, html, "text/html")
+            elif parsed.path in ("/app.js", "/style.css"):
+                self.respond(200, (STATIC / parsed.path[1:]).read_bytes(), "text/javascript" if parsed.path.endswith("js") else "text/css")
+            elif parsed.path in ("/favicon.ico", "/favicon.svg"):
+                kind = "image/svg+xml" if parsed.path.endswith(".svg") else "image/x-icon"
+                self.respond(200, (STATIC / parsed.path[1:]).read_bytes(), kind)
+            elif parsed.path.startswith("/vendor/katex/"):
+                if not re.fullmatch(r"/vendor/katex/(?:katex\.min\.(?:js|css)|fonts/KaTeX_[A-Za-z0-9_-]+\.(?:woff2|woff|ttf))", parsed.path):
+                    raise PipelineError("Unknown math asset.")
+                path = STATIC / parsed.path.lstrip("/")
+                if not path.resolve().is_relative_to((STATIC / "vendor/katex").resolve()):
+                    raise PipelineError("Math asset is unavailable.")
+                kind = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf"}[path.suffix]
+                self.respond(200, path.read_bytes(), kind)
+            elif parsed.path == "/api/days":
+                self.respond(200, {"days": reading_days(cfg), "job": self.server.job})
+            elif parsed.path == "/api/identity":
+                self.respond(200, {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))})
+            elif parsed.path == "/api/day":
+                self.respond(200, day_data(cfg, query.get("day", [""])[0]))
+            elif parsed.path == "/api/favourites":
+                self.respond(200, {"favourites": favourite_data(cfg)})
+            elif parsed.path == "/api/search":
+                self.respond(200, search_titles(cfg, query.get("q", [""])[0]))
+            elif parsed.path == "/api/paper":
+                self.respond(200, paper_data(cfg, query.get("day", [""])[0], query.get("key", [""])[0]))
+            elif parsed.path == "/api/note":
+                self.respond(200, note_data(cfg, query.get("day", [""])[0], query.get("id", [""])[0]))
+            elif parsed.path.startswith("/note-assets/"):
+                match = re.fullmatch(r"/note-assets/(\d{4}-\d{2}-\d{2})/([a-f0-9]{20})/paper\.pdf", parsed.path)
+                if not match:
+                    raise PipelineError("Unknown note asset.")
+                note = find_note(cfg, *match.groups())
+                key = (note.get("paper") or {}).get("key")
+                if not key or read_state(cfg)["papers"].get(key, {}).get("status") == "discarded":
+                    raise PipelineError("This paper is unavailable.")
+                path = saved_pdf(cfg, key)
+                bases = [cfg["data_dir"] / "papers", cfg.get("library_dir", cfg["data_dir"] / "library")]
+                if not path or not any(path.resolve().is_relative_to(b.resolve()) for b in bases):
+                    raise PipelineError("This PDF is unavailable.")
+                self.respond(200, path.read_bytes(), "application/pdf")
+            elif parsed.path.startswith("/assets/"):
+                match = re.fullmatch(r"/assets/([a-f0-9]{20})/(paper\.pdf|visual-\d+\.png)", parsed.path)
+                if not match:
+                    raise PipelineError("Unknown asset.")
+                key, name = match.groups()
+                record = read_state(cfg)["papers"].get(key)
+                if not record or record["status"] == "discarded":
+                    raise PipelineError("This asset is unavailable.")
+                path = saved_pdf(cfg, key) if name == "paper.pdf" else paper_folder(cfg, key) / "visuals" / name
+                bases = [cfg["data_dir"] / "papers", cfg.get("library_dir", cfg["data_dir"] / "library")]
+                if not path or not any(path.resolve().is_relative_to(b.resolve()) for b in bases):
+                    raise PipelineError("This asset is unavailable.")
+                self.respond(200, path.read_bytes(), "application/pdf" if name.endswith("pdf") else "image/png")
+            else:
+                self.respond(404, {"error": "Not found."})
+        except (PipelineError, ValueError, OSError, KeyError):
+            self.respond(404, {"error": "The requested note or asset is unavailable. Refresh the day."})
+
+    def do_POST(self):
+        if not self.allowed(write=True):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192 or self.headers.get("Content-Type") != "application/json":
+                self.respond(400, {"error": "Expected a small JSON request."})
+                return
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError()
+            cfg = self.server.cfg
+            if self.path == "/api/favourite":
+                result = set_favourite(cfg, data["id"], data["favourite"])
+            elif self.path == "/api/review":
+                if type(data.get("sync_feedback", False)) is not bool:
+                    raise ValueError()
+                result = decide(cfg, data["key"], data["action"], data.get("sync_feedback", False))
+            elif self.path == "/api/feedback/retry":
+                result = retry_feedback(cfg, data["key"])
+            elif self.path == "/api/arxiv":
+                from .arxiv import add_paper
+                result = add_paper(cfg, data["day"], data["link"])
+            elif self.path == "/api/note/link":
+                from .personal_notes import link_arxiv
+                result = link_arxiv(cfg, data["day"], data["id"], data["link"], data.get("download", False))
+            elif self.path == "/api/note/download":
+                from .personal_notes import download_pdf
+                result = download_pdf(cfg, data["day"], data["id"])
+            elif self.path == "/api/analyze":
+                result = self.server.analyze(data["day"])
+            else:
+                self.respond(404, {"error": "Unknown action."})
+                return
+            self.respond(200, result)
+        except PipelineError as error:
+            self.respond(409, {"error": str(error)})
+        except (ValueError, KeyError, TypeError):
+            self.respond(400, {"error": "Invalid request. Check the date, link, and selected paper."})
+        except OSError:
+            self.respond(500, {"error": "A local file could not be updated. Check file access, then retry."})
+
+
+def serve(cfg, port=8765, open_browser=True, host="127.0.0.1"):
+    try:
+        server = ReviewServer(cfg, port, host)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        origin = f"http://127.0.0.1:{port}"
+        try:
+            response = httpx.get(origin + "/api/identity", timeout=2, trust_env=False)
+            expected = {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))}
+            if response.status_code == 200 and response.json() == expected:
+                print(f"Review app already running: {origin}", flush=True)
+                if open_browser:
+                    webbrowser.open(origin)
+                return
+        except (httpx.HTTPError, ValueError):
+            pass
+        raise PipelineError(f"Port {port} is in use. Start with browse --port {port + 1}.") from None
+    try:
+        with run_lock(cfg["data_dir"]):
+            daily_notes(cfg, read_state(cfg))
+    except PipelineError as error:
+        if "already active" not in str(error):
+            server.server_close()
+            raise
+    except Exception:
+        server.server_close()
+        raise
+    with server:
+        print(f"Review app: {server.origin} (Ctrl-C to stop)", flush=True)
+        if open_browser:
+            webbrowser.open(server.origin)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

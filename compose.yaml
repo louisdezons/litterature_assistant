@@ -1,0 +1,21 @@
+name: scholar-reader
+services:
+  reader:
+    image: scholar-reader:local
+    build: .
+    container_name: scholar-reader
+    init: true
+    ports:
+      - "127.0.0.1:8767:8767"
+    volumes:
+      # Preserve absolute paths stored in the existing reading caches.
+      - type: bind
+        source: .
+        target: /path/to/litterature_assistant
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /path/to/your/vault/Scholar inbox
+        target: /path/to/your/vault/Scholar inbox
+        bind:
+          create_host_path: false

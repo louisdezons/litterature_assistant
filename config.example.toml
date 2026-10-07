@@ -1,0 +1,35 @@
+# Relative paths resolve against this file, never the shell's working directory.
+vault_dir = "/path/to/your/vault/Scholar inbox"
+data_dir = "data"
+# PDFs are saved here only after choosing Save PDF + keep summary.
+library_dir = "data/library"
+thesis_file = "thesis-context.md"
+language = "English"
+timezone = "Europe/Paris"
+# Lookback is in calendar days; automatic collection skips Saturdays and Sundays.
+# A run retries queued papers still belonging to a saved daily reading.
+lookback_days = 3
+# 0 = all papers. A positive limit leaves the remainder queued, never discarded.
+max_papers_per_run = 0
+max_pdf_mb = 50
+max_pdf_pages = 150
+# Only these hosts (and subdomains) may serve paper PDFs, including redirects.
+pdf_hosts = ["arxiv.org", "biorxiv.org", "medrxiv.org", "openreview.net", "aclanthology.org", "proceedings.mlr.press", "thecvf.com", "jmlr.org", "scholar-inbox.com"]
+
+[scholar_inbox]
+# Scholar Inbox uses your email address as the username.
+# This real config is git-ignored and should have file permissions 600.
+username = ""
+password = ""
+# Optional alternative to putting the password above; environment value wins.
+password_env = "SCHOLAR_INBOX_PASSWORD"
+# Read the first five recommendations in Scholar Inbox's own order. No reranking.
+# Set 0 to import every paper returned by the daily digest.
+recommendation_count = 5
+
+[agent]
+# Uses your installed, authenticated Codex CLI and its configured model.
+executable = "/opt/homebrew/bin/codex"
+pages_per_request = 3
+max_calls_per_run = 100
+timeout_seconds = 900

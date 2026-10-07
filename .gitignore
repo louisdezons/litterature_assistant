@@ -1,0 +1,42 @@
+# Local configuration, credentials, and research data
+/config.toml
+/thesis-context.md
+/.secrets/
+/data/
+/logs/
+.env
+.env.*
+!.env.example
+
+# Python environments, caches, and build output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+/build/
+/dist/
+
+# Downloaded frontend dependency (restore with scripts/fetch_katex.py)
+/src/litterature_assistant/static/vendor/katex/
+node_modules/
+
+# OS/editor leftovers and temporary development captures
+.DS_Store
+._*
+*.swp
+*.swo
+*~
+/screenshots/
+/test-results/
+/playwright-report/
+/*.jpg
+/*.jpeg
+/*.JPG
+/*.JPEG

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="review-token" content="__TOKEN__">
+  <meta name="theme-color" content="#356594">
+  <link rel="icon" href="/favicon.ico?v=blue-1" sizes="16x16 32x32 48x48" type="image/x-icon">
+  <link rel="icon" href="/favicon.svg?v=blue-1" sizes="any" type="image/svg+xml">
+  <title>Reading room · Scholar Inbox</title><link rel="stylesheet" href="/vendor/katex/katex.min.css"><link rel="stylesheet" href="/style.css">
+  <script src="/vendor/katex/katex.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><img class="brand-mark" src="/favicon.svg" width="44" height="44" alt="" aria-hidden="true"><div><span class="eyebrow">SCHOLAR INBOX</span><h1>Reading room</h1></div></div>
+    <div class="header-actions"><span class="local"><i></i> Your local library</span><button id="open-favourites" class="outline" aria-pressed="false">☆ Favourites <span id="favourite-count">0</span></button><button id="refresh" class="quiet">↻ Refresh</button><button id="open-add" class="primary">+ Add from arXiv</button></div>
+  </header>
+  <div id="title-search" class="title-search" role="search" aria-label="Search all reading days">
+    <form id="title-search-form" class="title-search-field" autocomplete="off">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>
+      <label class="sr-only" for="title-query">Search papers by title</label>
+      <input id="title-query" type="search" placeholder="Search papers by title across all days…" maxlength="200" aria-controls="title-search-results" aria-describedby="title-search-hint">
+      <span id="title-search-hint">All reading days</span>
+    </form>
+    <div id="title-search-panel" class="title-search-panel" hidden>
+      <p id="title-search-status" role="status" aria-live="polite"></p>
+      <div id="title-search-results"></div>
+    </div>
+  </div>
+  <div class="intro"><p>A daily place to read, reflect, and choose what to keep.</p><span id="date-count"></span></div>
+  <nav id="days" class="days" role="tablist" aria-label="Reading days"></nav>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <div id="job" role="status" hidden></div>
+  <div id="workspace" class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-heading"><span class="eyebrow">THIS DAY</span><span id="paper-count"></span></div>
+      <button id="summary" class="summary-link selected">☰ <span>Daily summary</span><span>↗</span></button>
+      <label class="search"><span class="sr-only">Find a paper or note</span><input id="search" type="search" placeholder="Find a paper or note…"></label>
+      <div id="paper-list" class="paper-list"></div>
+      <div class="sidebar-footer"><button id="analyze" class="outline">Analyze this day</button><p>New PDFs are read in memory. Save a copy only when you’re ready.</p></div>
+    </aside>
+    <main id="main" role="tabpanel" aria-label="Selected reading day">
+      <div id="reader-top" class="reader-top"><span id="view-label" class="eyebrow">DAILY OVERVIEW</span><button id="back" class="quiet" hidden>← Daily summary</button></div>
+      <section id="favourites-view" aria-label="Favourite papers and personal notes" hidden>
+        <div class="favourites-heading"><div><span class="eyebrow">YOUR COLLECTION</span><h1>Favourites</h1></div><button id="favourites-back" class="quiet">← Daily reading</button></div>
+        <p class="favourites-intro">Papers and personal notes you want to return to, across all your reading days.</p>
+        <label class="search favourite-search"><span class="sr-only">Find a favourite</span><input id="favourite-search" type="search" placeholder="Find a favourite…"></label>
+        <div id="favourite-list"></div>
+      </section>
+      <section id="review" aria-label="Paper review" hidden></section>
+      <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
+      <section id="feedback-queue" aria-label="Pending feedback"></section>
+    </main>
+  </div>
+  <dialog id="add-dialog">
+    <form id="add-form"><div class="dialog-head"><span class="eyebrow">EXPAND YOUR READING</span><button type="button" id="close-add" class="quiet" aria-label="Close">✕</button></div>
+      <h2>Add a paper</h2><p>Paste an arXiv link and choose the day it belongs to. It will join that day’s summary and analysis.</p>
+      <label>arXiv link or identifier<input id="arxiv-link" name="link" required placeholder="https://arxiv.org/abs/2609.12345" autocomplete="off"></label>
+      <label>Reading day<input id="arxiv-day" name="day" type="date" required></label>
+      <label class="check"><input id="analyze-added" type="checkbox" checked> Analyze this day after adding</label>
+      <p id="add-error" role="alert" hidden></p><button id="add-submit" class="primary" type="submit">Add to daily reading</button>
+    </form>
+  </dialog>
+  <dialog id="link-note-dialog">
+    <form id="link-note-form"><div class="dialog-head"><span class="eyebrow">YOUR INDEPENDENT NOTE</span><button type="button" id="close-link-note" class="quiet" aria-label="Close link dialog">✕</button></div>
+      <h2>Link an arXiv paper</h2><p>Associate this note with a paper. The link will also appear in the daily digest.</p>
+      <label>arXiv link or identifier<input id="note-arxiv-link" required placeholder="https://arxiv.org/abs/2609.12345" autocomplete="off"></label>
+      <label class="check"><input id="note-download" type="checkbox"> Also save the PDF to my library</label>
+      <p id="link-note-error" role="alert" hidden></p><button id="link-note-submit" class="primary" type="submit">Link paper</button>
+    </form>
+  </dialog>
+</body>
+</html>

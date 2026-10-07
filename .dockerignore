@@ -1,0 +1,10 @@
+**
+!requirements.lock
+!pyproject.toml
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+!scripts/
+!scripts/fetch_katex.py
+src/litterature_assistant/static/vendor/katex/
