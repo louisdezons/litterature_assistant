@@ -408,6 +408,31 @@ download PDFs or send Scholar Inbox feedback. Discarding a paper removes its
 favourite. If a source note or digest is removed, the favourite remains listed
 with its paper link when available.
 
+### Libraries / paper categories
+
+Use **+ New** under **Libraries** in the left sidebar to create a category.
+Open a paper summary and choose **Add to library**, select one or more categories,
+then **Save libraries**. Uncheck a category to remove that label. Click a library
+in the sidebar to expand it, then **View library** to browse and search its papers across all reading days.
+Choose **+ Sublibrary** inside an expanded library to create a nested category,
+or select a parent in the **+ New** dialog. Drag a paper title (or a paper card
+in the library view) onto another library's heading to move it there, including
+from a parent to a sublibrary and back. The **↗** button beside a title offers
+the same move with a destination picker. Moving removes only the source
+membership; assignments to other libraries are preserved.
+Personal notes can also belong to libraries, and linked notes share their paper's
+memberships. Categorizing a paper does not download a PDF or send feedback.
+
+Categories and memberships persist in `data/libraries.json`. The app maintains
+`Libraries.md` at the top of the configured Obsidian folder (`Scholar inbox`),
+with a `##` heading for each top-level category, nested headings for sublibraries,
+and relative Markdown links to its paper
+notes. Empty categories remain visible. The app refreshes this index when
+memberships change, notes are generated, or libraries are refreshed; missing
+notes are marked unavailable and discarded papers are removed from categories.
+Text outside the generated section of `Libraries.md` is preserved. Manage
+categories in the app: edits inside that generated section are replaced on sync.
+
 ### Independent Markdown notes
 
 Place your own `.md` files directly in a `YYYY-MM-DD` review folder. The browser finds

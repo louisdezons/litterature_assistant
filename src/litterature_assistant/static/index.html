@@ -32,7 +32,14 @@
   <div id="notice" role="status" aria-live="polite" hidden></div>
   <div id="job" role="status" hidden></div>
   <div id="workspace" class="workspace">
-    <aside class="sidebar">
+    <aside id="library-sidebar" class="sidebar library-sidebar" aria-label="Library explorer">
+      <section class="libraries-nav" aria-label="Libraries">
+        <div class="libraries-heading"><span class="eyebrow">LIBRARIES</span><button id="new-library" class="quiet" aria-label="New library">+ New</button></div>
+        <nav id="library-list" aria-label="Paper categories"></nav>
+      </section>
+    </aside>
+    <div id="library-resizer" class="library-resizer" role="separator" tabindex="0" aria-label="Resize library explorer" aria-orientation="vertical" aria-controls="library-sidebar" aria-valuemin="180" aria-valuemax="800" aria-valuenow="260" title="Drag to resize libraries. Use arrow keys to adjust; double-click to reset."></div>
+    <aside id="daily-sidebar" class="sidebar daily-sidebar" aria-label="Papers for the selected day">
       <div class="sidebar-heading"><span class="eyebrow">THIS DAY</span><span id="paper-count"></span></div>
       <button id="summary" class="summary-link selected">☰ <span>Daily summary</span><span>↗</span></button>
       <label class="search"><span class="sr-only">Find a paper or note</span><input id="search" type="search" placeholder="Find a paper or note…"></label>
@@ -42,16 +49,39 @@
     <main id="main" role="tabpanel" aria-label="Selected reading day">
       <div id="reader-top" class="reader-top"><span id="view-label" class="eyebrow">DAILY OVERVIEW</span><button id="back" class="quiet" hidden>← Daily summary</button></div>
       <section id="favourites-view" aria-label="Favourite papers and personal notes" hidden>
-        <div class="favourites-heading"><div><span class="eyebrow">YOUR COLLECTION</span><h1>Favourites</h1></div><button id="favourites-back" class="quiet">← Daily reading</button></div>
-        <p class="favourites-intro">Papers and personal notes you want to return to, across all your reading days.</p>
+        <div class="favourites-heading"><div><span class="eyebrow">YOUR COLLECTION</span><h1 id="collection-title">Favourites</h1></div><button id="favourites-back" class="quiet">← Daily reading</button></div>
+        <p id="collection-intro" class="favourites-intro">Papers and personal notes you want to return to, across all your reading days.</p>
         <label class="search favourite-search"><span class="sr-only">Find a favourite</span><input id="favourite-search" type="search" placeholder="Find a favourite…"></label>
         <div id="favourite-list"></div>
       </section>
       <section id="review" aria-label="Paper review" hidden></section>
+      <section id="paper-libraries" aria-label="Paper libraries" hidden></section>
       <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
       <section id="feedback-queue" aria-label="Pending feedback"></section>
     </main>
   </div>
+  <dialog id="new-library-dialog" aria-labelledby="new-library-title">
+    <form id="new-library-form"><div class="dialog-head"><span class="eyebrow">ORGANIZE YOUR READING</span><button type="button" id="close-new-library" class="quiet" aria-label="Close new library dialog">✕</button></div>
+      <h2 id="new-library-title">New library</h2><p>Create a category for papers you want to keep together.</p>
+      <label>Library name<input id="library-name" required maxlength="80" placeholder="e.g. Robot navigation" autocomplete="off"></label>
+      <label>Create inside<select id="library-parent" aria-label="Parent library"></select></label>
+      <p id="new-library-error" role="alert" hidden></p><button id="create-library" class="primary" type="submit">Create library</button>
+    </form>
+  </dialog>
+  <dialog id="library-dialog" aria-labelledby="library-dialog-title">
+    <form id="library-form"><div class="dialog-head"><span class="eyebrow">YOUR LIBRARIES</span><button type="button" id="close-library" class="quiet" aria-label="Close library selection">✕</button></div>
+      <h2 id="library-dialog-title">Add to library</h2><p id="library-paper-title"></p>
+      <div id="library-choices"></div><button id="new-library-from-paper" type="button" class="outline">+ New library</button>
+      <p id="library-error" role="alert" hidden></p><button id="save-libraries" class="primary" type="submit">Save libraries</button>
+    </form>
+  </dialog>
+  <dialog id="move-library-dialog" aria-labelledby="move-library-title">
+    <form id="move-library-form"><div class="dialog-head"><span class="eyebrow">ORGANIZE YOUR READING</span><button id="close-move-library" type="button" class="quiet" aria-label="Close move paper dialog">✕</button></div>
+      <h2 id="move-library-title">Move paper</h2><p id="move-paper-title"></p>
+      <label>Destination library<select id="move-library-target" required></select></label>
+      <p id="move-library-error" role="alert" hidden></p><button id="move-library-submit" class="primary" type="submit">Move paper</button>
+    </form>
+  </dialog>
   <dialog id="add-dialog">
     <form id="add-form"><div class="dialog-head"><span class="eyebrow">EXPAND YOUR READING</span><button type="button" id="close-add" class="quiet" aria-label="Close">✕</button></div>
       <h2>Add a paper</h2><p>Paste an arXiv link and choose the day it belongs to. It will join that day’s summary and analysis.</p>

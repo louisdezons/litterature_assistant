@@ -168,6 +168,8 @@ def link_arxiv(cfg, day, identifier, link, download=False):
         save_json(path, associations)
         from .favourites import promote_note_favourite
         promote_note_favourite(cfg, identifier, paper)
+        from .libraries import library_data
+        library_data(cfg)
         warning = None
         if download:
             try:

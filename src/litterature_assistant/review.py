@@ -55,6 +55,8 @@ def purge_discarded(cfg, state):
         return
     from .favourites import purge_favourites
     purge_favourites(cfg, discarded)
+    from .libraries import library_data
+    library_data(cfg)
     links_path = cfg["data_dir"] / "personal-note-links.json"
     links = load_json(links_path, {})
     clean = {day: {name: link for name, link in entries.items()

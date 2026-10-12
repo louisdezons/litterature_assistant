@@ -26,6 +26,7 @@ from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
 from .personal_notes import (PERSONAL_START, PERSONAL_END, discover_notes, find_note,
                              summary_with_personal, sync_personal_digests)
 from .favourites import catalogue, favourite_data, note_favourite_id, set_favourite
+from .libraries import create_library, library_data, move_library_paper, read_libraries, set_libraries
 
 STATIC = Path(__file__).parent / "static"
 
@@ -44,6 +45,28 @@ def reading_days(cfg):
         if "already active" not in str(error):
             raise
     return sorted(set(read_state(cfg)["digests"]) | {d for d, notes in discovered.items() if notes}, reverse=True)
+
+
+def reading_day_counts(cfg, days):
+    """Count unique papers; unread means neither categorized nor saved as a PDF."""
+    state = read_state(cfg)
+    entries, aliases = catalogue(cfg, state, discover_notes(cfg))
+    discarded = {"paper:" + key for key, record in state["papers"].items()
+                 if record["status"] == "discarded"}
+    libraries = read_libraries(cfg, aliases, discarded)
+    members = {identifier for library in libraries.values() for identifier in library["members"]}
+    counts = {day: {"papers": 0, "unread": 0} for day in days}
+    for identifier, entry in entries.items():
+        if not identifier.startswith("paper:"):
+            continue
+        source_days = {source["day"] for source in entry["sources"]} & counts.keys()
+        if not source_days:
+            continue
+        unread = identifier not in members and not saved_pdf(cfg, identifier.removeprefix("paper:"))
+        for day in source_days:
+            counts[day]["papers"] += 1
+            counts[day]["unread"] += int(unread)
+    return counts
 
 
 def search_titles(cfg, query):
@@ -287,13 +310,16 @@ class Handler(BaseHTTPRequestHandler):
                 kind = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf"}[path.suffix]
                 self.respond(200, path.read_bytes(), kind)
             elif parsed.path == "/api/days":
-                self.respond(200, {"days": reading_days(cfg), "job": self.server.job})
+                days = reading_days(cfg)
+                self.respond(200, {"days": days, "counts": reading_day_counts(cfg, days), "job": self.server.job})
             elif parsed.path == "/api/identity":
                 self.respond(200, {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))})
             elif parsed.path == "/api/day":
                 self.respond(200, day_data(cfg, query.get("day", [""])[0]))
             elif parsed.path == "/api/favourites":
                 self.respond(200, {"favourites": favourite_data(cfg)})
+            elif parsed.path == "/api/libraries":
+                self.respond(200, library_data(cfg))
             elif parsed.path == "/api/search":
                 self.respond(200, search_titles(cfg, query.get("q", [""])[0]))
             elif parsed.path == "/api/paper":
@@ -345,6 +371,12 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.server.cfg
             if self.path == "/api/favourite":
                 result = set_favourite(cfg, data["id"], data["favourite"])
+            elif self.path == "/api/library":
+                result = create_library(cfg, data["name"], data.get("parent_id"))
+            elif self.path == "/api/libraries/move":
+                result = move_library_paper(cfg, data["id"], data["source_id"], data["target_id"])
+            elif self.path == "/api/libraries/set":
+                result = set_libraries(cfg, data["id"], data["libraries"])
             elif self.path == "/api/review":
                 if type(data.get("sync_feedback", False)) is not bool:
                     raise ValueError()

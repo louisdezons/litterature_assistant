@@ -214,6 +214,8 @@ def daily_notes(cfg, state):
         update_note(cfg["vault_dir"] / day / "Summary.md", "\n".join(lines))
     from .personal_notes import sync_personal_digests
     sync_personal_digests(cfg)
+    from .libraries import library_data
+    library_data(cfg)
 
 
 def migrate_flat_layout(cfg, state):
