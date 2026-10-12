@@ -18,7 +18,7 @@ from .scholar import cli_json, login, normalize_digest, password_login
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Scholar Inbox → Codex CLI → Obsidian Markdown")
+    parser = argparse.ArgumentParser(description="Scholar Inbox → reading agent (Codex CLI or OpenCode) → Obsidian Markdown")
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parents[2] / "config.toml")
     commands = parser.add_subparsers(dest="command", required=True)
     auth = commands.add_parser("login", help="Authenticate using the credentials in config.toml")
@@ -27,7 +27,7 @@ def main():
     doctor.add_argument("--online", action="store_true", help="Verify Scholar Inbox by retrieving today's digest")
     work = commands.add_parser("run", help="Collect recent digests and process all queued papers")
     work.add_argument("--date", type=date.fromisoformat)
-    work.add_argument("--collect-only", action="store_true", help="Collect metadata and write pending notes, without invoking Codex")
+    work.add_argument("--collect-only", action="store_true", help="Collect metadata and write pending notes, without invoking the reading agent")
     work.add_argument("--reanalyze", action="store_true", help="Revisit completed papers (unchanged cached readings are reused)")
     work.add_argument("--digest-json", type=Path, help="Import a saved raw CLI digest instead of contacting Scholar Inbox")
     commands.add_parser("status", help="Show the last run and setup state")
@@ -70,12 +70,22 @@ def main():
             login(cfg["root"]) if args.magic_link else password_login(cfg)
             print("Scholar Inbox login verified. Credentials stay in the project's .secrets directory.")
         elif args.command == "doctor":
-            checks = {"config": True, "codex_executable": shutil.which(cfg["agent"]["executable"]) is not None,
+            backend = cfg["agent"].get("backend", "codex")
+            checks = {"config": True, "agent_backend": backend,
+                      "agent_executable": shutil.which(cfg["agent"]["executable"]) is not None,
                       "scholar_session_present": (cfg["root"] / ".secrets/scholarinboxcli/config.json").exists(),
                       "thesis_context": cfg["thesis_file"].exists(), "vault_exists": cfg["vault_dir"].is_dir()}
-            if checks["codex_executable"]:
-                result = subprocess.run([cfg["agent"]["executable"], "login", "status"], capture_output=True, timeout=30)
-                checks["codex_authenticated"] = result.returncode == 0
+            if checks["agent_executable"]:
+                if backend == "opencode":
+                    version = subprocess.run([cfg["agent"]["executable"], "--version"], capture_output=True, timeout=30)
+                    checks["agent_cli_version"] = version.returncode == 0
+                    checks["reader_agent_present"] = (cfg["root"] / ".opencode" / "agents" / "reader.md").exists()
+                    info = subprocess.run([cfg["agent"]["executable"], "api", "get", "/api/info"],
+                                          capture_output=True, text=True, timeout=60, cwd=cfg["root"])
+                    checks["agent_service"] = info.returncode == 0 and '"version"' in info.stdout
+                else:
+                    result = subprocess.run([cfg["agent"]["executable"], "login", "status"], capture_output=True, timeout=30)
+                    checks["agent_authenticated"] = result.returncode == 0
             if args.online:
                 papers = normalize_digest(cli_json(cfg["root"], "digest"))
                 checks["scholar_online"] = True

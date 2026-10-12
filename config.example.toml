@@ -28,8 +28,18 @@ password_env = "SCHOLAR_INBOX_PASSWORD"
 recommendation_count = 5
 
 [agent]
-# Uses your installed, authenticated Codex CLI and its configured model.
+# Reading backend: "codex" (default) uses your installed, authenticated Codex
+# CLI and its own configured model; "opencode" uses your installed,
+# authenticated OpenCode CLI with the model below and the no-tools reader
+# agent defined in .opencode/agents/reader.md. Image input for
+# mistral/zai-glm-5-3 additionally needs the model override in the repository's
+# opencode.jsonc (included) and OpenCode 2.0.27 or newer.
+backend = "codex"
 executable = "/opt/homebrew/bin/codex"
+# OpenCode backend example:
+#   backend = "opencode"
+#   executable = "opencode"            # or an absolute path
+#   model = "mistral/zai-glm-5-3"      # provider/model, optional #variant
 pages_per_request = 3
 max_calls_per_run = 100
 timeout_seconds = 900

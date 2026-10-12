@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from .core import PipelineError, digest, load_json, save_json
 
@@ -14,6 +15,7 @@ def obj(properties):
 
 STRING = {"type": "string"}
 ANALYSIS_VERSION = 2
+READER_AGENT = "reader"
 RELEVANCE = {"type": "string", "enum": ["high", "medium", "low", "unknown"]}
 ASSESSMENT_SCHEMA = obj({"priority": RELEVANCE,
                          "quality": {"type": "string", "enum": ["strong", "mixed", "weak", "uncertain"]},
@@ -73,8 +75,8 @@ conditional thesis fit. Interpret a key equation only if useful. Propose at most
 experiment with a baseline, metric and failure criterion. Select up to 3 useful visuals.
 If evidence is weak or uncertain, explain what validation is needed before adopting the idea.""",
     "brief": """Use 120-250 words total across summary, analysis, relevance and avenues.
-Summary: 35-60 words. State the contribution, the decisive evidence limitation, and why
-the paper has limited or uncertain thesis value. Do not elaborate derivations or invent a
+Summary: 35-60 words. State the contribution, the decisive evidence limitation, and why the
+paper has limited or uncertain thesis value. Do not elaborate derivations or invent a
 research avenue to fill space. Set avenues to empty unless there is a clearly justified
 small test. Select at most 1 visual, and only if essential.""",
 }
@@ -157,7 +159,136 @@ def validate(value, schema):
         raise ValueError("Unexpected enum")
 
 
-def read_paper(agent: CodexAgent, paper: dict, pages: list[dict], folder: Path,
+def parse_json_object(text: str):
+    """Extract the first JSON object from a model answer (it may be fenced or framed in prose)."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        if start < 0:
+            raise
+        return json.JSONDecoder().raw_decode(text[start:])[0]
+
+
+def api_output(stdout: str):
+    """Split `opencode api` output into (JSON body, HTTP status, body text).
+
+    The CLI exits zero on HTTP errors and reports the status only in its output,
+    so callers must inspect both the parsed body and the trailing status line.
+    """
+    lines = stdout.strip().splitlines()
+    status = None
+    if lines and lines[-1].startswith("HTTP "):
+        parts = lines[-1].split()
+        if len(parts) > 1 and parts[1].isdigit():
+            status = int(parts[1])
+            lines = lines[:-1]
+    text = "\n".join(lines).strip()
+    try:
+        payload = json.loads(text) if text else None
+    except ValueError:
+        payload = None
+    return payload, status, text
+
+
+class OpenCodeAgent:
+    """Reads pages through the installed, authenticated OpenCode CLI and its configured model."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.calls = 0
+        self.reloaded = False
+
+    def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 60.0):
+        command = [self.cfg["agent"]["executable"], "api", method, path]
+        if body is not None:
+            command += ["--data", json.dumps(body, ensure_ascii=False)]
+        try:
+            result = subprocess.run(command, cwd=self.cfg["root"], capture_output=True,
+                                    text=True, timeout=max(1.0, timeout))
+        except (OSError, subprocess.TimeoutExpired):
+            raise PipelineError("OpenCode could not run or timed out. Check the CLI and its background service.") from None
+        payload, status, text = api_output(result.stdout)
+        if (result.returncode or (status is not None and status >= 400)
+                or (isinstance(payload, dict) and payload.get("type") == "error")
+                or (payload is None and text)):
+            # Avoid copying CLI logs, credentials, or private document content into notes.
+            raise PipelineError("OpenCode rejected the request. Check the CLI provider login and usage limits.")
+        return payload or {}
+
+    def ask(self, prompt: str, schema: dict, images: list[Path] | None = None) -> dict:
+        settings = self.cfg["agent"]
+        if self.calls >= settings["max_calls_per_run"]:
+            raise CallBudget("Agent call budget reached; remaining work stays queued for the next run.")
+        self.calls += 1
+        deadline = time.monotonic() + settings["timeout_seconds"]
+
+        def remaining() -> float:
+            return max(1.0, deadline - time.monotonic())
+
+        if not self.reloaded:
+            self.reloaded = True
+            # A long-lived background service only discovers .opencode/agents and config
+            # changes on reload; make a fresh run self-healing without a service restart.
+            self._request("post", "/api/location/reload", {}, timeout=remaining())
+        provider, _, model = settings["model"].partition("/")
+        model, _, variant = model.partition("#")
+        reference = {"id": model, "providerID": provider}
+        if variant:
+            reference["variant"] = variant
+        session = self._request("post", "/api/session",
+                                {"title": "litterature-assistant", "agent": READER_AGENT, "model": reference,
+                                 # The shared service may default to another location; pin the project
+                                 # so the reader agent and its AGENTS.md instructions are discovered.
+                                 "location": {"directory": str(self.cfg["root"])}},
+                                timeout=remaining()).get("data") or {}
+        session_id = session.get("id")
+        if not session_id:
+            raise PipelineError("OpenCode did not create a reading session; the work stays queued.")
+        try:
+            # OpenCode has no schema-enforced output mode, so the schema travels in the prompt
+            # and validate() below stays the single acceptance gate.
+            body = {"text": (POLICY + "\n\n" + prompt
+                             + "\n\nReturn exactly one JSON object matching this schema:\n"
+                             + json.dumps(schema, ensure_ascii=False))}
+            if images:
+                body["files"] = [{"uri": Path(image).resolve().as_uri()} for image in images]
+            self._request("post", f"/api/session/{session_id}/prompt", body, timeout=remaining())
+            # "wait" may return before the answer is published depending on server version,
+            # so poll for the assistant message until the deadline instead of trusting one pass.
+            text = ""
+            while remaining() > 1.0:
+                self._request("post", f"/api/experimental/session/{session_id}/wait", {}, timeout=remaining())
+                messages = self._request("get", f"/api/session/{session_id}/message", timeout=remaining()).get("data") or []
+                text = "\n".join(part.get("text", "")
+                                 for message in messages if message.get("type") == "assistant"
+                                 for part in message.get("content", []) if part.get("type") == "text").strip()
+                if text:
+                    break
+                time.sleep(min(2.0, remaining()))
+            if not text:
+                raise PipelineError("OpenCode returned no answer; reading remains pending.")
+            try:
+                answer = parse_json_object(text)
+                validate(answer, schema)
+                return answer
+            except (ValueError, TypeError, KeyError):
+                raise PipelineError("OpenCode returned an invalid structured result; reading remains pending.") from None
+        finally:
+            try:  # Best-effort cleanup; a failed delete never fails the reading itself.
+                self._request("delete", f"/api/session/{session_id}", timeout=30.0)
+            except PipelineError:
+                pass
+
+
+def make_agent(cfg: dict):
+    """Create the configured reading backend: "codex" (default) or "opencode"."""
+    if cfg["agent"].get("backend", "codex") == "opencode":
+        return OpenCodeAgent(cfg)
+    return CodexAgent(cfg)
+
+
+def read_paper(agent: CodexAgent | OpenCodeAgent, paper: dict, pages: list[dict], folder: Path,
                thesis: str, fingerprint: str, language: str) -> dict:
     batch_size = agent.cfg["agent"]["pages_per_request"]
     maps = []

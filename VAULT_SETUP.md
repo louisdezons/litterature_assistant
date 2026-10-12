@@ -5,7 +5,8 @@ Project: `/path/to/litterature_assistant`
 Research focus: **multimodal navigation models for unstructured navigation**.
 
 The assistant retrieves the first five papers in your existing personalized Scholar Inbox
-digest and reads the full PDFs through the installed Codex CLI. It writes daily summaries
+digest and reads the full PDFs through the configured reading agent (Codex CLI or OpenCode
+CLI; see the backend section of the README). It writes daily summaries
 in `YYYY-MM-DD/Summary.md`, alongside detailed `<Paper title>.md` notes in the same dated folder. It leaves your own writing outside generated
 sections intact. Source PDFs and images stay in the project folder.
 

@@ -63,6 +63,14 @@ def load_config(path: Path) -> dict:
     count = cfg["scholar_inbox"]["recommendation_count"]
     if type(count) is not int or count < 0:
         raise PipelineError("scholar_inbox.recommendation_count must be zero or positive.")
+    backend = agent.get("backend", "codex")
+    if backend not in ("codex", "opencode"):
+        raise PipelineError('agent.backend must be "codex" or "opencode".')
+    if backend == "opencode":
+        model = agent.get("model", "")
+        if not isinstance(model, str) or "/" not in model.split("#", 1)[0]:
+            raise PipelineError('agent.model must be "provider/model" when backend = "opencode".')
+        agent.setdefault("executable", "opencode")
     for name in ("pages_per_request", "max_calls_per_run", "timeout_seconds"):
         if type(agent[name]) is not int or agent[name] < 1:
             raise PipelineError(f"agent.{name} must be a positive integer.")

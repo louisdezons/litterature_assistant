@@ -83,7 +83,7 @@ def paper_note(cfg, record, target):
     lines += [f"Review: **{record.get('review', 'unreviewed').replace('_', ' ')}**", ""]
     result = record.get("result")
     if result:
-        lines += [f"Coverage: all {result['pages_read']} physical PDF pages supplied to Codex.",
+        lines += [f"Coverage: all {result['pages_read']} physical PDF pages supplied to the reading agent.",
                   f"Thesis relevance: **{result['priority']}**", ""]
         if result.get("quality"):
             lines += [f"Evidence quality: **{result['quality']}** · Analysis depth: **{result['depth']}**", "",

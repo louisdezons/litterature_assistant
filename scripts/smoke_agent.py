@@ -1,4 +1,4 @@
-"""One real Codex call on a synthetic page; no account access or vault writes."""
+"""One real reading-agent call on a synthetic page (Codex or OpenCode per config); no account access or vault writes."""
 from pathlib import Path
 import sys
 import tempfile
@@ -6,7 +6,7 @@ import tempfile
 import pymupdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from litterature_assistant.agent import CodexAgent, MAP_SCHEMA
+from litterature_assistant.agent import make_agent, MAP_SCHEMA
 from litterature_assistant.core import load_config
 
 root = Path(__file__).resolve().parents[1]
@@ -24,10 +24,11 @@ with tempfile.TemporaryDirectory(prefix="litterature-smoke-") as folder:
         page.draw_rect(pymupdf.Rect(35, 180, 260, 260), color=(0, 0, 1))
         page.insert_text((45, 220), "Figure 1: schematic test box", fontsize=12)
         page.get_pixmap(dpi=120).save(image)
-    answer = CodexAgent(cfg).ask(
+    answer = make_agent(cfg).ask(
         "Read the attached synthetic page, physical page 1. Return pages_read=[1], evidence describing the toy example, "
         "and visuals=[] (no crops required for this smoke test). Explicitly call it synthetic.", MAP_SCHEMA, [image])
     assert answer["pages_read"] == [1]
     assert "synthetic" in answer["evidence"].lower()
-    print("PASS: installed Codex CLI authenticated, read an attached page image and returned valid structured JSON.")
+    print(f"PASS: the {cfg['agent'].get('backend', 'codex')} reading backend authenticated, "
+          "read an attached page image and returned valid structured JSON.")
 

@@ -1,7 +1,7 @@
 # Litterature Assistant
 
 Retrieve your **existing personalized Scholar Inbox recommendations**, read their full
-PDFs with your installed **Codex CLI**, and write Markdown daily notes to:
+PDFs with your installed **Codex CLI or OpenCode CLI**, and write Markdown daily notes to:
 
 `/path/to/your/vault/Scholar inbox`
 
@@ -9,8 +9,8 @@ The project lives at `/path/to/litterature_assistant`. Notes go into the
 `Scholar inbox` subfolder of `~/nextcloud/vault`. Only Markdown is written into that folder.
 PDFs, page images, extracted figures, structured results and private session state stay
 inside this project. There is no separate model API integration or API key to configure.
-Codex uses your existing login and configured model; local CLI execution does not imply
-that inference runs offline.
+Both reading backends use your existing login and configured model; local CLI execution
+does not imply that inference runs offline.
 
 ## Authentication: copy the login link from a Scholar Inbox email
 
@@ -93,7 +93,8 @@ normal setup method.** This project does not bypass browser verification.
    Inbox's PDF cache; save a PDF only after an explicit library decision. Papers without downloadable full text stay pending. Attach a local
    PDF when needed. No attempt is made to bypass a publisher login or paywall.
 4. Render **every physical PDF page**. Supply images and extracted text in three-page
-   batches to `codex exec`, using read-only sandboxing and a structured output schema.
+   batches to the configured reading agent (`codex exec` or the OpenCode CLI), using
+   sandboxed, tool-free execution and a structured output schema.
    Figures, vector graphics, equations and scanned pages are visible to the agent.
 5. Assess thesis relevance and evidence quality separately from the full-page evidence.
    Use these assessments to choose brief, standard or deep analysis, then synthesize
@@ -222,6 +223,36 @@ Exit codes: 0 = successful run (or requested collection-only pass), 1 = setup/fa
 2 = pending papers, collection failures, or incomplete readiness. No raw HTTP responses,
 passwords, magic links or private Codex logs are copied into notes.
 
+### Reading agent backend: Codex or OpenCode
+
+`config.toml` selects the analysis engine:
+
+```toml
+[agent]
+backend = "codex"                  # or "opencode"
+executable = "/opt/homebrew/bin/codex"
+# OpenCode backend instead:
+# backend = "opencode"
+# executable = "/path/to/opencode"
+# model = "mistral/zai-glm-5-3"       # provider/model, optional #variant
+```
+
+- **codex** calls `codex exec` with a read-only sandbox, no web search and a
+  schema-enforced JSON answer, using the CLI's own login and configured model.
+- **opencode** calls your installed, authenticated OpenCode CLI (2.0.27+) through its
+  local HTTP API: it creates a short-lived session pinned to this repository, using the
+  no-tools reader agent defined in `.opencode/agents/reader.md` (all tool permissions
+  denied, mirroring the Codex read-only sandbox), attaches the page images, polls for
+  the validated JSON answer, and deletes the session. The repository's `opencode.jsonc`
+  routes `mistral/zai-glm-5-3` through the OpenAI-compatible package with image input
+  enabled and the `store` field omitted (verified against Mistral's API 2026-10-12);
+  without that override the model is registered as text-only and page images are
+  dropped. A one-time `opencode service restart` activates the configured model after
+  an OpenCode upgrade.
+- Switching `backend` or `model` changes the reading fingerprint, so queued papers are
+  read with the new settings; completed papers keep their cached results until
+  `--reanalyze`. `scripts/smoke_agent.py` verifies whichever backend is configured.
+
 ## Daily execution
 
 The intended schedule is 08:00 Europe/Paris, via a Codex task automation that runs:
@@ -250,8 +281,9 @@ tests, or building a Python wheel. The script verifies the pinned archive checks
 and restores JavaScript, CSS, fonts, and the license. Docker runs this step during
 its build; reading equations still uses local assets without a CDN.
 
-The smoke test makes one real Codex call on a clearly synthetic page, consumes some of
-your normal Codex allowance, and does not touch Scholar Inbox or write to the vault.
+The smoke test makes one real reading-agent call (Codex or OpenCode, per the configured
+backend) on a clearly synthetic page, consumes some of your normal model allowance, and
+does not touch Scholar Inbox or write to the vault.
 Unit/integration tests use temporary PDFs, synthetic digests and a fake agent. Live
 account behavior cannot be verified until credentials or a login link are provided.
 
@@ -288,8 +320,9 @@ Click **Stop** when finished. Starting it again reuses the same data and port.
 The published port is accessible only from this Mac. No automatic restart is configured.
 
 This container supports browsing and review. New AI analysis still needs the Mac's
-authenticated Codex CLI; the configured macOS executable is unavailable inside the
-Linux container. Run analysis on the Mac as usual; the reader refreshes its results.
+authenticated reading-agent CLI (Codex or OpenCode); the configured macOS executable is
+unavailable inside the Linux container. Run analysis on the Mac as usual; the reader
+refreshes its results.
 To rebuild after code changes, run `docker compose up -d --build` from this repository.
 The build context is this repository, and its bind mount supplies local configuration
 and paper data. The Obsidian notes folder is the only additional host mount.

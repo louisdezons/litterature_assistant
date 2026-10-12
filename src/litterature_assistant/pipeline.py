@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pymupdf
 
-from .agent import ANALYSIS_VERSION, CallBudget, CodexAgent, preview_papers, read_paper
+from .agent import ANALYSIS_VERSION, CallBudget, make_agent, preview_papers, read_paper
 from .core import PipelineError, digest, load_json, run_lock, save_json, update_note
 from .documents import crop_visual, extract, fetch_pdf
 from .digests import is_collection_day, reconcile_calendar, replace_digest
@@ -84,7 +84,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
     if not errors and not fixture and collect:
         previous = state["last_collection"] or end.isoformat()
         state["last_collection"] = max(previous, end.isoformat())
-    agent = agent or CodexAgent(cfg)
+    agent = agent or make_agent(cfg)
     thesis = thesis_context(cfg)
     processed = 0
     reached_budget = False
@@ -116,7 +116,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
         if record["status"] == "discarded" or (only_day and key not in state["digests"].get(only_day, [])):
             continue
         if record["status"] == "complete" and record.get("result", {}).get("analysis_version") == ANALYSIS_VERSION and not reanalyze:
-            # Regenerate missing notes without re-running Codex.
+            # Regenerate missing notes without re-running the reading agent.
             continue
         if collect_only:
             continue
