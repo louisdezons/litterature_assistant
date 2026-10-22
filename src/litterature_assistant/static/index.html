@@ -57,7 +57,31 @@
       </section>
       <section id="review" aria-label="Paper review" hidden></section>
       <section id="paper-libraries" aria-label="Paper libraries" hidden></section>
-      <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
+      <section id="paper-workspace" aria-label="Personal analysis" hidden>
+        <div class="paper-writing-actions">
+          <button id="open-obsidian" class="outline">Write my analysis in Obsidian ↗</button>
+          <button id="open-paper-chat" class="outline" aria-expanded="false" aria-controls="paper-chat">Discuss this paper with Codex</button>
+          <button id="restart-paper-analysis" class="outline">Analyze paper</button>
+          <a id="obsidian-fallback" hidden>Open prepared note ↗</a>
+        </div>
+        <p id="paper-analysis-status" class="hint" role="status"></p>
+      </section>
+      <div id="reader-body" class="reader-body">
+        <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
+        <section id="paper-chat" class="paper-chat" aria-labelledby="paper-chat-title" hidden>
+          <div class="dialog-head"><span class="eyebrow">PAPER DISCUSSION</span><button id="close-paper-chat" class="quiet" aria-label="Close paper discussion">✕</button></div>
+          <h2 id="paper-chat-title">Discuss this paper with Codex</h2>
+          <p class="hint">Ask questions and explore ideas without changing the digest or scores. Choose “Add to analysis” on a reply to save it as a discussion addition in this paper’s Markdown note.</p>
+          <div id="paper-chat-messages" role="log" aria-label="Paper discussion" aria-live="polite"></div>
+          <p id="paper-chat-status" role="status"></p>
+          <form id="paper-chat-form">
+            <label for="paper-prompt">What should Codex focus on?</label>
+            <textarea id="paper-prompt" rows="4" maxlength="4000" required placeholder="For example: explain the assumptions behind Equation 3 and whether the experiments validate them."></textarea>
+            <p class="hint">Your conversation is saved with this paper. Drafts are saved in this browser.</p>
+            <button id="send-paper-prompt" class="primary" type="submit">Send message</button>
+          </form>
+        </section>
+      </div>
       <section id="feedback-queue" aria-label="Pending feedback"></section>
     </main>
   </div>

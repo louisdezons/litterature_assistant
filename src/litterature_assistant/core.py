@@ -95,17 +95,23 @@ START = "<!-- litterature-assistant:start -->"
 END = "<!-- litterature-assistant:end -->"
 
 
-def update_note(path: Path, generated: str) -> None:
-    """Replace only the owned block; preserve everything outside it."""
-    old = path.read_text() if path.exists() else ""
+def note_with_generated(old: str, generated: str, name="note") -> str:
+    """Prepare a replacement without writing, preserving user-owned text."""
     block = START + "\n" + generated.rstrip() + "\n" + END
     if START in old or END in old:
         if old.count(START) != 1 or old.count(END) != 1 or old.index(START) > old.index(END):
-            raise PipelineError(f"Malformed generated section in {path.name}; left untouched.")
+            raise PipelineError(f"Malformed generated section in {name}; left untouched.")
         begin, rest = old.split(START)
         _, after = rest.split(END)
         new = begin + block + after
     else:
         new = old + ("\n\n" if old else "") + block + "\n"
+    return new
+
+
+def update_note(path: Path, generated: str) -> None:
+    """Replace only the owned block; preserve everything outside it."""
+    old = path.read_text() if path.exists() else ""
+    new = note_with_generated(old, generated, path.name)
     if new != old:
         atomic_write(path, new)

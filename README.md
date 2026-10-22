@@ -361,10 +361,13 @@ Bookmark **http://127.0.0.1:8767** (use this exact address for the origin checks
 Click **Stop** when finished. Starting it again reuses the same data and port.
 The published port is accessible only from this Mac. No automatic restart is configured.
 
-This container supports browsing and review. New AI analysis still needs the Mac's
+This container supports browsing and review. Day-wide AI analysis still needs the Mac's
 authenticated reading-agent CLI (Codex or OpenCode); the configured macOS executable is
-unavailable inside the Linux container. Run analysis on the Mac as usual; the reader
-refreshes its results.
+unavailable inside the Linux container. Per-paper Codex chat uses a Mac worker: double-click
+**Analysis Worker.command** (or run `./run.sh analysis-worker`) and leave it running while
+using the Docker reader. It reads requests from the existing shared data directory;
+no extra network port or credentials in Docker are needed. The native Mac reader starts
+its own worker on the first paper-chat request if no worker is already running.
 To rebuild after code changes, run `docker compose up -d --build` from this repository.
 The build context is this repository, and its bind mount supplies local configuration
 and paper data. The Obsidian notes folder is the only additional host mount.
@@ -382,6 +385,40 @@ Keep the terminal running while using the app. It listens only on `127.0.0.1`.
 Each date tab opens its `Summary.md`; click a title or the paper list to open the
 corresponding detailed Markdown note, including personal annotations and local figures.
 Notes refresh automatically while analysis runs.
+
+On a paper's detailed reading, **Write my analysis in Obsidian** prepares a **My analysis**
+section above the generated description in that same `.md` file, then opens it using
+the [standard Obsidian URI](https://help.obsidian.md/Extending+Obsidian/Obsidian+URI).
+The section includes Interpretation, Questions, and Research connections. Repeated clicks
+reuse it, and existing personal text is preserved. If the browser does not launch Obsidian,
+click **Open prepared note**. Obsidian must have the containing vault registered.
+
+**Discuss this paper with Codex** opens a chat beside the generated analysis (below it
+on narrow screens). Write a question and choose **Send message**. Codex consults the paper's
+source pages and recent conversation to answer, without rewriting the digest or changing
+relevance, exploration, or evidence-quality scores. Responses support Markdown and `$...$` math.
+
+Choose **Add to analysis** on a saved reply to append it to the currently open paper's
+Markdown file as a labeled **Codex discussion addition**, outside the generated section.
+This does not change scores, does not duplicate a reply already added to that note, and
+survives later analysis restarts. Your **My analysis** section remains yours to edit.
+
+The separate **Analyze paper** button starts the first analysis. It becomes **Retry analysis**
+after a failed attempt, or **Restart analysis** when a result already exists. Each request
+rereads only this paper from scratch, reassesses relevance, exploration, and evidence quality,
+and replaces its generated digest across its reading days. Conversation prompts do not steer
+these fresh scores. The previous digest, scores, and figures remain available while the new
+reading runs; failed readings retain them. Notes are validated before publication, with
+rollback if a write fails. Personal text and saved discussion additions are preserved.
+Both discussion and paper analysis use the Mac's authenticated Codex CLI, even when the daily
+reading backend is OpenCode.
+
+Prompts and answers persist in `data/papers/<key>/analysis-chat.json`, shared across the
+paper's reading days; drafts are saved in the browser. The most recent 12 messages (up to
+12,000 characters each) guide follow-ups. Personal Obsidian text is not automatically sent
+as a prompt. Failed requests show an error beside the corresponding action;
+an interrupted worker can be restarted and the request retried. Discarding a paper removes
+its chat along with its other derived data, while preserving personal Markdown text.
 
 New paper downloads are processed in memory, with the existing full-page analysis.
 The application does not write a PDF to disk until you request **Save PDF + keep summary**.

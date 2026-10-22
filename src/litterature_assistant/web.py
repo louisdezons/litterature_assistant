@@ -6,12 +6,15 @@ import errno
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
 import webbrowser
@@ -30,6 +33,9 @@ from .personal_notes import (PERSONAL_START, PERSONAL_END, discover_notes, find_
                              summary_with_personal, sync_personal_digests)
 from .favourites import catalogue, favourite_data, note_favourite_id, set_favourite
 from .libraries import create_library, library_data, move_library_paper, read_libraries, set_libraries
+from .paper_workspace import (add_to_analysis, analysis_action, analysis_job, codex_executable,
+                              conversation, discussion_marker, enqueue_analysis, paper_context,
+                              prepare_personal_analysis, validate_request, worker_available)
 
 STATIC = Path(__file__).parent / "static"
 
@@ -137,6 +143,7 @@ def render_markdown(cfg, state, day, text):
     for kind in ("math_inline", "math_inline_double", "math_block"):
         parser.add_render_rule(kind, render_math_token)
     parser.validateLink = lambda url: True  # Replaced below with an explicit allowlist.
+    text = re.sub(r"<!-- litterature-assistant:discussion:[a-f0-9]{32} -->", "", text)
     tokens = parser.parse(text.replace(START, "").replace(END, "").replace(PERSONAL_START, "").replace(PERSONAL_END, ""))
     manifest = load_json(cfg["data_dir"] / "note-paths.json", {}).get(day, {})
     names = {v: k for k, v in manifest.items() if state["papers"].get(k, {}).get("status") != "discarded"}
@@ -234,7 +241,17 @@ def paper_data(cfg, day, key):
     if not name:
         raise PipelineError("The paper note has not been generated yet.")
     path = owned_note(cfg, day, name)
-    return {"html": render_markdown(cfg, state, day, path.read_text())}
+    chat = conversation(cfg, day, key)
+    if chat["status"] in ("queued", "running") and not worker_available(cfg):
+        chat = dict(chat, status="incomplete", error="Analysis worker stopped. Start Analysis Worker.command and retry.")
+        if chat.get("mode", "analyze") == "analyze":
+            chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
+    text = path.read_text()
+    return {"html": render_markdown(cfg, state, day, text),
+            "chat": dict(chat, analysis_action=analysis_action(state["papers"][key], chat),
+                         messages=[dict(m, html=render_markdown(cfg, state, day, m["text"]),
+                                        added=discussion_marker(m["id"]) in text)
+                                         for m in chat["messages"]])}
 
 
 def note_data(cfg, day, identifier):
@@ -253,6 +270,7 @@ class ReviewServer(ThreadingHTTPServer):
         self.job_lock = threading.Lock()
         self.job = {"status": "idle"}
         self.process = None
+        self.worker_process = None
         super().__init__((host, port), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
 
@@ -260,11 +278,11 @@ class ReviewServer(ThreadingHTTPServer):
         if date.fromisoformat(day).isoformat() != day or day not in read_state(self.cfg)["digests"]:
             raise PipelineError("Choose an existing day to analyze.")
         with self.job_lock:
-            if self.job["status"] == "running":
+            if self.current_job()["status"] == "running":
                 raise PipelineError("An analysis is already active in this browser app.")
             # Surface an external scheduler's active run before starting a job.
             with run_lock(self.cfg["data_dir"]):
-                pass
+                save_json(self.cfg["data_dir"] / "paper-analysis-job.json", {"status": "idle"})
             self.job = {"status": "running", "day": day}
             command = [sys.executable, "-m", "litterature_assistant.cli", "--config", str(self.cfg["config_path"]),
                        "analyze", "--date", day]
@@ -276,6 +294,28 @@ class ReviewServer(ThreadingHTTPServer):
             threading.Thread(target=self._finish_job, args=(self.process, day), daemon=True).start()
             return self.job.copy()
 
+    def current_job(self):
+        paper_job = analysis_job(self.cfg)
+        return self.job if self.job["status"] == "running" or paper_job["status"] == "idle" else paper_job
+
+    def analyze_paper(self, day, key, prompt="", *, mode="analyze"):
+        paper_context(self.cfg, day, key)
+        validate_request(mode, prompt)
+        with self.job_lock:
+            if self.current_job()["status"] == "running":
+                raise PipelineError("An analysis is already active. Wait for it to finish.")
+            if not worker_available(self.cfg) and codex_executable(self.cfg):
+                if not self.worker_process or self.worker_process.poll() is not None:
+                    self.worker_process = subprocess.Popen(
+                        [sys.executable, "-m", "litterature_assistant.cli", "--config",
+                         str(self.cfg["config_path"]), "analysis-worker"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                for _ in range(30):
+                    if worker_available(self.cfg):
+                        break
+                    time.sleep(.1)
+            return enqueue_analysis(self.cfg, day, key, prompt, mode=mode)
+
     def _finish_job(self, process, day):
         process.communicate()
         with self.job_lock:
@@ -285,6 +325,10 @@ class ReviewServer(ThreadingHTTPServer):
     def server_close(self):
         if self.process and self.process.poll() is None:
             self.process.terminate()
+        if self.worker_process and self.worker_process.poll() is None:
+            os.killpg(self.worker_process.pid, signal.SIGTERM)
+            self.worker_process.wait(timeout=5)
+            (self.cfg["data_dir"] / "analysis-worker" / "heartbeat.json").unlink(missing_ok=True)
         super().server_close()
 
 
@@ -344,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                 days = reading_days(cfg)
                 self.respond(200, {"days": days, "counts": reading_day_counts(cfg, days),
                                    "empty_past_days": sorted(set(days) & empty_past_days(cfg), reverse=True),
-                                   "job": self.server.job})
+                                   "job": self.server.current_job()})
             elif parsed.path == "/api/identity":
                 self.respond(200, {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))})
             elif parsed.path == "/api/day":
@@ -429,6 +473,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = download_pdf(cfg, data["day"], data["id"])
             elif self.path == "/api/analyze":
                 result = self.server.analyze(data["day"])
+            elif self.path == "/api/paper/obsidian":
+                result = prepare_personal_analysis(cfg, data["day"], data["key"])
+            elif self.path == "/api/paper/analyze":
+                result = self.server.analyze_paper(data["day"], data["key"])
+            elif self.path == "/api/paper/discuss":
+                result = self.server.analyze_paper(data["day"], data["key"], data.get("prompt", ""), mode="discuss")
+            elif self.path == "/api/paper/add-to-analysis":
+                result = add_to_analysis(cfg, data["day"], data["key"], data["message_id"])
             else:
                 self.respond(404, {"error": "Unknown action."})
                 return

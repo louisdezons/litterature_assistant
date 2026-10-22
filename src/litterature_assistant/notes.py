@@ -85,7 +85,7 @@ def assign_names(cfg, state):
     return manifest
 
 
-def paper_note(cfg, record, target):
+def paper_note(cfg, record, target, *, writer=update_note):
     paper = record["paper"]
     folder = cfg["data_dir"] / "papers" / paper["key"]
     pdf = saved_pdf(cfg, paper["key"])
@@ -139,7 +139,7 @@ def paper_note(cfg, record, target):
         lines += [record.get("error", "Awaiting full-paper analysis."), "", "## Abstract from the digest", "",
                   safe_text(paper["abstract"]) or "No abstract supplied.", "",
                   "This is not a full-paper summary. Relevance and research avenues are pending.", ""]
-    update_note(target, "\n".join(lines))
+    writer(target, "\n".join(lines))
 
 
 def remove_obsolete_notes(cfg, state):
@@ -192,6 +192,45 @@ def remove_obsolete_notes(cfg, state):
     save_json(manifest_path, clean)
 
 
+def daily_summary(state, day, names):
+    keys = state["digests"][day]
+    entries = [state["papers"][key] for key in keys if state["papers"][key]["status"] != "discarded"]
+    complete = sum(r["status"] == "complete" for r in entries)
+    previews = sum(bool(r.get("preview")) and not r.get("result") for r in entries)
+    lines = [f"# Daily reading — {day}", "",
+             f"{len(entries)} papers · {complete} analyzed · {len(entries) - complete} pending", ""]
+    if previews:
+        lines += [f"{previews} abstract-based previews below. These provisional descriptions will be replaced as full-paper analyses finish.", ""]
+    if not entries:
+        lines += ["No papers to review for this day.", ""]
+    if len(keys) > len(entries):
+        lines += [f"{len(keys) - len(entries)} discarded; generated notes and local assets removed.", ""]
+    for record in entries:
+        paper = record["paper"]
+        filename = names[day][paper["key"]]
+        result = record.get("result")
+        priority = result["priority"] if result else "unknown"
+        lines += [f"## [{title_text(paper['title'])}]({quote(filename)})", "",
+                  *keyword_lines(result or record.get("preview") or {})]
+        if result:
+            lines += assessment_lines(result)
+            if result.get("quality"):
+                lines += [f"Evidence: **{result['quality']}**", ""]
+            lines += [safe_text(short_description(result.get("digest_blurb") or result["summary"], priority)), ""]
+            if record["status"] != "complete":
+                lines += ["*Analysis update pending.*", ""]
+        elif record.get("preview"):
+            preview = record["preview"]
+            lines += [*assessment_lines(preview, provisional=True), "*Abstract-based preview*", "",
+                      safe_text(short_description(preview["blurb"], preview["priority"])), "",
+                      "*Full-paper analysis pending.*", ""]
+            if record.get("error"):
+                lines += [safe_text(record["error"]), ""]
+        else:
+            lines += ["*Pending analysis.* " + record.get("error", "Full-paper reading is queued."), ""]
+    return "\n".join(lines)
+
+
 def daily_notes(cfg, state):
     apply_manual_additions(cfg["data_dir"] / "state.json", state)
     apply_discards(cfg["data_dir"] / "state.json", state)
@@ -200,42 +239,11 @@ def daily_notes(cfg, state):
     purge_discarded(cfg, state)
     names = assign_names(cfg, state)
     for day, keys in sorted(state["digests"].items()):
-        entries = [state["papers"][key] for key in keys if state["papers"][key]["status"] != "discarded"]
-        complete = sum(r["status"] == "complete" for r in entries)
-        previews = sum(bool(r.get("preview")) and not r.get("result") for r in entries)
-        lines = [f"# Daily reading — {day}", "",
-                 f"{len(entries)} papers · {complete} analyzed · {len(entries) - complete} pending", ""]
-        if previews:
-            lines += [f"{previews} abstract-based previews below. These provisional descriptions will be replaced as full-paper analyses finish.", ""]
-        if not entries:
-            lines += ["No papers to review for this day.", ""]
-        if len(keys) > len(entries):
-            lines += [f"{len(keys) - len(entries)} discarded; generated notes and local assets removed.", ""]
-        for record in entries:
-            paper = record["paper"]
-            filename = names[day][paper["key"]]
-            paper_note(cfg, record, cfg["vault_dir"] / day / filename)
-            result = record.get("result")
-            priority = result["priority"] if result else "unknown"
-            lines += [f"## [{title_text(paper['title'])}]({quote(filename)})", "",
-                      *keyword_lines(result or record.get("preview") or {})]
-            if result:
-                lines += assessment_lines(result)
-                if result.get("quality"):
-                    lines += [f"Evidence: **{result['quality']}**", ""]
-                lines += [safe_text(short_description(result.get("digest_blurb") or result["summary"], priority)), ""]
-                if record["status"] != "complete":
-                    lines += ["*Analysis update pending.*", ""]
-            elif record.get("preview"):
-                preview = record["preview"]
-                lines += [*assessment_lines(preview, provisional=True), "*Abstract-based preview*", "",
-                          safe_text(short_description(preview["blurb"], preview["priority"])), "",
-                          "*Full-paper analysis pending.*", ""]
-                if record.get("error"):
-                    lines += [safe_text(record["error"]), ""]
-            else:
-                lines += ["*Pending analysis.* " + record.get("error", "Full-paper reading is queued."), ""]
-        update_note(cfg["vault_dir"] / day / "Summary.md", "\n".join(lines))
+        for key in keys:
+            record = state["papers"][key]
+            if record["status"] != "discarded":
+                paper_note(cfg, record, cfg["vault_dir"] / day / names[day][key])
+        update_note(cfg["vault_dir"] / day / "Summary.md", daily_summary(state, day, names))
     from .personal_notes import sync_personal_digests
     sync_personal_digests(cfg)
     from .libraries import library_data

@@ -32,6 +32,7 @@ def main():
     work.add_argument("--reanalyze", action="store_true", help="Revisit completed papers (unchanged cached readings are reused)")
     work.add_argument("--digest-json", type=Path, help="Import a saved raw CLI digest instead of contacting Scholar Inbox")
     commands.add_parser("status", help="Show the last run and setup state")
+    commands.add_parser("analysis-worker", help="Run the Mac Codex worker for per-paper analysis chat")
     browser = commands.add_parser("browse", help="Open the local browser app for daily reading and review")
     browser.add_argument("--port", type=int, default=8765)
     browser.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
@@ -51,7 +52,13 @@ def main():
     args = parser.parse_args()
     try:
         cfg = load_config(args.config)
-        if args.command == "browse":
+        if args.command == "analysis-worker":
+            from .paper_workspace import analysis_worker
+            try:
+                analysis_worker(cfg)
+            except KeyboardInterrupt:
+                pass
+        elif args.command == "browse":
             from .web import serve
             if not 0 <= args.port <= 65535:
                 raise PipelineError("Port must be between 0 and 65535.")

@@ -11,6 +11,8 @@ let unclassified = [], unclassifiedView = false;
 const expandedLibraries = new Map();
 let libraryRenderKey = '', renderedLibraryView = '';
 const pendingFavourites = new Set();
+let paperChatKey='', paperChatRender='', paperChatData=null, paperChatSending=false;
+const openPaperChats=new Set(), paperPromptDrafts=new Map();
 let titleSearchTimer, titleSearchGeneration = 0;
 const today = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Paris', year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function el(tag, text, cls) { const n=document.createElement(tag); if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n; }
@@ -289,7 +291,7 @@ function decorateContent(){
   }
   syncStars();
 }
-function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? `Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
+function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
 function drawDays(){
   const hadTabFocus=document.activeElement?.getAttribute('role')==='tab';
   const cleanup=$('remove-empty-days');
@@ -363,21 +365,108 @@ async function load(){
   $('unclassified-count').textContent=unclassified.length;$('open-unclassified').setAttribute('aria-pressed',String(unclassifiedView));$('open-unclassified').classList.toggle('selected',unclassifiedView);
   $('workspace').classList.toggle('show-favourites',collectionView);resizeLibrary();$('favourites-view').hidden=!collectionView;$('daily-sidebar').hidden=collectionView;drawLibraries();
   for(const id of ['reader-top','content','feedback-queue','paper-libraries'])$(id).hidden=collectionView;
+  $('paper-workspace').hidden=collectionView||!selected;
+  setPaperChatLayout(!collectionView&&!!selected&&openPaperChats.has(selected));
   $('open-favourites').setAttribute('aria-pressed',String(favouritesView));$('main').setAttribute('aria-label',collectionView?'Paper collection':'Selected reading day');syncStars();
   if(collectionView){$('review').hidden=true;drawFavourites();if(changed)window.scrollTo({top:0,behavior:'instant'});return;}
   if(!day){$('paper-libraries').hidden=true;current=null;selected='';selectedNote='';contentHTML=null;$('paper-list').replaceChildren();$('paper-count').textContent='0 papers · 0 notes';$('review').hidden=true;$('back').hidden=true;$('view-label').textContent='DAILY OVERVIEW';$('feedback-queue').replaceChildren();$('content').replaceChildren(el('h1','Make room for a new idea.'),el('p','Add an arXiv paper above, or collect your first Scholar Inbox digest with the daily run command.'));$('analyze').disabled=true;return;}
   const data=await api('/api/day?'+new URLSearchParams({day}));if(version!==generation)return;current=data;
   if(!data.papers.some(p=>p.key===selected))selected='';
+  $('paper-workspace').hidden=!selected;
+  if(!selected)setPaperChatLayout(false);
   if(!data.notes.some(n=>n.id===selectedNote))selectedNote='';
   $('analyze').disabled=busy||job.status==='running'||!data.can_analyze;
   let html=data.summary;
-  if(selected){const detail=await api('/api/paper?'+new URLSearchParams({day,key:selected}));if(version!==generation)return;html=detail.html;}
+  if(selected){const detail=await api('/api/paper?'+new URLSearchParams({day,key:selected}));if(version!==generation)return;html=detail.html;drawPaperWorkspace(detail.chat);}
   if(selectedNote){const detail=await api('/api/note?'+new URLSearchParams({day,id:selectedNote}));if(version!==generation)return;html=detail.html;}
   // HTML is rendered and sanitized on the local server. All UI labels use textContent.
   if(contentHTML!==html){$('content').innerHTML=html;renderMath($('content'));contentHTML=html;}
   $('view-label').textContent=selected?'DETAILED READING':selectedNote?'INDEPENDENT NOTE':'DAILY OVERVIEW';$('back').hidden=!selected&&!selectedNote;
   drawList();drawReview();drawPaperLibraries();drawFeedback();decorateContent();if(changed)window.scrollTo({top:0,behavior:'instant'});
 }
+function draftKey(key){return `paper-analysis-draft:${key}`;}
+function setPaperChatLayout(open){
+  $('main').classList.toggle('paper-chat-open',open);
+  $('reader-body').classList.toggle('with-chat',open);
+  $('paper-chat').hidden=!open;
+  $('open-paper-chat').setAttribute('aria-expanded',String(open));
+}
+function savePaperDraft(){
+  if(!paperChatKey)return;
+  paperPromptDrafts.set(paperChatKey,$('paper-prompt').value);
+  try{localStorage.setItem(draftKey(paperChatKey),$('paper-prompt').value);}catch{}
+}
+function drawPaperWorkspace(chat){
+  $('paper-workspace').hidden=false;
+  if(paperChatKey!==selected){
+    savePaperDraft();paperChatKey=selected;paperChatRender='';
+    let draft=paperPromptDrafts.get(selected)||'';
+    try{draft=localStorage.getItem(draftKey(selected))||draft;}catch{}
+    $('paper-prompt').value=draft;$('obsidian-fallback').hidden=true;
+  }
+  paperChatData=chat;
+  const open=openPaperChats.has(selected);
+  setPaperChatLayout(open);
+  $('open-obsidian').disabled=busy||job.status==='running';
+  $('send-paper-prompt').disabled=busy||paperChatSending||job.status==='running';
+  const action=chat.analysis_action||'analyze';
+  $('restart-paper-analysis').textContent={analyze:'Analyze paper',retry:'Retry analysis',restart:'Restart analysis'}[action];
+  $('restart-paper-analysis').disabled=busy||paperChatSending||job.status==='running';
+  $('restart-paper-analysis').title='Read this paper from scratch, rewrite the generated digest, and reassess relevance, exploration, and evidence quality. Your personal notes and saved discussion additions are preserved.';
+  const analysis=chat.analysis||{};
+  $('paper-analysis-status').textContent=analysis.error||(['queued','running'].includes(analysis.status)?'Codex is rebuilding the digest and reassessing its scores. The previous result stays visible until the replacement succeeds.':analysis.status==='complete'?'Digest and scores updated.':$('restart-paper-analysis').title);
+  const renderKey=JSON.stringify([day,selected,chat.messages]);
+  if(renderKey!==paperChatRender){
+    const log=$('paper-chat-messages');log.replaceChildren();
+    for(const m of chat.messages){
+      const entry=el('div',undefined,`paper-chat-message ${m.role}`);
+      entry.append(el('span',m.role==='user'?'YOU':'CODEX','eyebrow'));
+      const body=el('div',undefined,'markdown');body.innerHTML=m.html;renderMath(body);entry.append(body);
+      if(m.role==='assistant'){
+        const add=el('button',m.added?'Added to this note':'Add to analysis','outline add-analysis');
+        add.dataset.added=String(m.added);const d=day,key=selected;
+        add.onclick=async()=>{
+          busy=true;drawPaperWorkspace(paperChatData);
+          try{await api('/api/paper/add-to-analysis',{day:d,key,message_id:m.id});notice('Reply added to this paper’s Markdown note. Scores are unchanged.');}
+          catch(e){notice(e.message,true);}finally{busy=false;await load();}
+        };
+        entry.append(add);
+      }
+      log.append(entry);
+    }
+    paperChatRender=renderKey;log.scrollTop=log.scrollHeight;
+  }
+  for(const button of $('paper-chat-messages').querySelectorAll('.add-analysis'))button.disabled=button.dataset.added==='true'||busy||job.status==='running';
+  $('paper-chat-status').textContent=chat.mode==='discuss'?(chat.error||(['queued','running'].includes(chat.status)?'Codex is answering your question. You can leave and return to the saved conversation.':'Conversation saved. The digest and scores are unchanged.')):'Prompts and replies are saved with this paper.';
+}
+$('paper-prompt').oninput=savePaperDraft;
+$('open-paper-chat').onclick=()=>{openPaperChats.add(selected);drawPaperWorkspace(paperChatData);$('paper-prompt').focus();};
+$('close-paper-chat').onclick=()=>{openPaperChats.delete(selected);drawPaperWorkspace(paperChatData);};
+$('restart-paper-analysis').onclick=async()=>{
+  const d=day,key=selected;busy=true;drawPaperWorkspace(paperChatData);
+  try{displayJob(await api('/api/paper/analyze',{day:d,key}));notice('Paper analysis started. Codex will rebuild the digest and reassess its scores.');}
+  catch(e){notice(e.message,true);}finally{busy=false;await load();}
+};
+$('open-obsidian').onclick=async()=>{
+  const d=day,key=selected;busy=true;$('open-obsidian').disabled=true;
+  try{
+    const result=await api('/api/paper/obsidian',{day:d,key});
+    if(day===d&&selected===key){const link=$('obsidian-fallback');link.href=result.url;link.hidden=false;}
+    notice('Your “My analysis” section is ready at the top of the paper note. Opening Obsidian…');
+    window.location.href=result.url;
+  }catch(e){notice(e.message,true);}finally{busy=false;await load();}
+};
+$('paper-chat-form').onsubmit=async e=>{
+  e.preventDefault();if(paperChatSending)return;
+  const d=day,key=selected,prompt=$('paper-prompt').value;
+  paperChatSending=true;$('send-paper-prompt').disabled=true;
+  try{
+    const result=await api('/api/paper/discuss',{day:d,key,prompt});displayJob(result);
+    paperPromptDrafts.delete(key);try{localStorage.removeItem(draftKey(key));}catch{}
+    if(paperChatKey===key&&$('paper-prompt').value===prompt)$('paper-prompt').value='';
+    notice('Your message has been saved. Codex is preparing a reply; the digest and scores are unchanged.');
+  }catch(error){notice(error.message,true);}finally{paperChatSending=false;await load();}
+};
 async function review(p,action){
   const sync=$('sync-feedback')?.checked||false;
   if(action==='discard'&&!confirm(`Discard “${p.title}” from every day? Generated notes, figures, caches and any saved PDF will be removed. Personal annotations are preserved.`))return;
