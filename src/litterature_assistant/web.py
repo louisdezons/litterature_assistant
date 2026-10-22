@@ -20,6 +20,7 @@ import httpx
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
+from .state import load_state
 from .core import START, END, PipelineError, digest, load_json, run_lock
 from .notes import daily_notes
 from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
@@ -32,7 +33,7 @@ STATIC = Path(__file__).parent / "static"
 
 
 def read_state(cfg):
-    return load_json(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
+    return load_state(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
 
 
 def reading_days(cfg):

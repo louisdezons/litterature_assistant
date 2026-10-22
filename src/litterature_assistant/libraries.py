@@ -7,6 +7,7 @@ import secrets
 import unicodedata
 from urllib.parse import quote
 
+from .state import load_state
 from .core import PipelineError, load_json, save_json, update_note
 from .favourites import catalogue
 from .personal_notes import discover_notes
@@ -25,7 +26,7 @@ def libraries_lock(cfg):
 
 
 def context(cfg):
-    state = load_json(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
+    state = load_state(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
     notes = discover_notes(cfg)
     entries, aliases = catalogue(cfg, state, notes)
     manifest = load_json(cfg["data_dir"] / "note-paths.json", {})

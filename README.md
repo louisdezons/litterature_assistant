@@ -178,6 +178,7 @@ config.toml                   Local account and pipeline settings; git-ignored
 thesis-context.md             Your research context; git-ignored
 .secrets/                     Private Scholar Inbox CLI session
 data/state.json               Processing ledger and daily digest membership
+data/discards/                Permanent discard decisions, independent of run snapshots
 data/last-run.json            Latest run counts/errors
 data/digests/                 Normalized daily recommendations
 data/digest-backups/          State and notes retired by digest/calendar corrections
@@ -355,7 +356,7 @@ or explicitly attached remain available; the upgrade does not delete existing wo
 - **Discard paper** removes generated paper notes across all days, the local library PDF,
   legacy project PDF, page images, extracted text, figures, reading caches, and structured
   analysis. Your text outside the generated Markdown markers is preserved. A minimal
-  identifier tombstone (plus lookup metadata while requested feedback is pending) prevents later digests or `--reanalyze` from recreating the paper.
+  identifier tombstone (plus lookup metadata while requested feedback is pending) prevents later digests or `--reanalyze` from recreating the paper. Discard decisions are also saved separately in `data/discards/`, so an older running process cannot undo them by saving stale reading state. Existing discards are migrated on the next state save.
   Decisions apply to a paper across every day where it appears.
 
 An analysis holds the project's existing run lock. Browsing continues, while review

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pymupdf
 
 from .agent import ANALYSIS_VERSION, CallBudget, make_agent, preview_papers, read_paper
+from .state import apply_discards, load_state, save_state
 from .core import PipelineError, digest, load_json, run_lock, save_json, update_note
 from .documents import crop_visual, extract, fetch_pdf
 from .digests import is_collection_day, reconcile_calendar, replace_digest
@@ -40,7 +41,7 @@ def run(cfg: dict, end: date, *, fixture: Path | None = None, collect_only=False
 
 def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, only_day=None):
     state_path = cfg["data_dir"] / "state.json"
-    state = load_json(state_path, {"papers": {}, "digests": {}, "last_collection": None})
+    state = load_state(state_path, {"papers": {}, "digests": {}, "last_collection": None})
     reconcile_calendar(cfg, state)
     if only_day and only_day not in state["digests"]:
         raise PipelineError("No saved digest for the selected day. Add a paper or collect the day first.")
@@ -78,7 +79,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
             replace_digest(cfg, state, day.isoformat(), keys)
             save_json(cfg["data_dir"] / "digests" / f"{day.isoformat()}.json",
                       [p for p in papers if state["papers"][p["key"]]["status"] != "discarded"])
-            save_json(state_path, state)
+            save_state(state_path, state)
         except PipelineError as error:
             errors.append(f"{day}: {error}")
     if not errors and not fixture and collect:
@@ -92,6 +93,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
     if not collect_only:
         # Publish useful, explicitly provisional descriptions before lengthy PDF reading.
         for day in sorted(state["digests"], reverse=True):
+            apply_discards(state_path, state)
             if only_day and day != only_day:
                 continue
             papers = [state["papers"][key]["paper"] for key in state["digests"][day]
@@ -109,9 +111,10 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
                 break
             except PipelineError as error:
                 preview_errors.append(f"{day}: {error}")
-            save_json(state_path, state)
+            save_state(state_path, state)
             daily_notes(cfg, state)
     for key in reading_order(state):
+        apply_discards(state_path, state)
         record = state["papers"][key]
         if record["status"] == "discarded" or (only_day and key not in state["digests"].get(only_day, [])):
             continue
@@ -146,10 +149,10 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
         except Exception as error:
             # Do not swallow per-paper failures, but continue the remaining papers.
             record.update(status="pending", error=f"Processing failed ({type(error).__name__}); retry or inspect this paper locally.")
-        save_json(state_path, state)
+        save_state(state_path, state)
         # Publish each completed/pending result immediately, even if a later paper fails.
         daily_notes(cfg, state)
-    save_json(state_path, state)
+    save_state(state_path, state)
     daily_notes(cfg, state)
     active = [state["papers"][key] for key in reading_order(state)]
     pending = sum(r["status"] not in ("complete", "discarded") for r in active)

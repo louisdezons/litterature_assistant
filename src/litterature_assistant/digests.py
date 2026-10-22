@@ -1,6 +1,7 @@
 """Digest membership, separate from the shared cache of paper readings."""
 from datetime import date, datetime
 
+from .state import save_state
 from .core import save_json
 
 
@@ -41,7 +42,7 @@ def reconcile_calendar(cfg, state):
         else:
             del state["digests"][day]
     # Persist before rendering, so an interrupted cleanup cannot restore the entries.
-    save_json(cfg["data_dir"] / "state.json", state)
+    save_state(cfg["data_dir"] / "state.json", state)
 
 
 def replace_digest(cfg, state, day, keys):

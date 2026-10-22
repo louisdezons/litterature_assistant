@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import fcntl
 import re
 
+from .state import load_state
 from .core import PipelineError, load_json, save_json
 from .personal_notes import discover_notes
 
@@ -51,7 +52,7 @@ def catalogue(cfg, state, notes):
 
 
 def favourite_data(cfg, state=None, notes=None):
-    state = state if state is not None else load_json(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
+    state = state if state is not None else load_state(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
     notes = discover_notes(cfg) if notes is None else notes
     entries, aliases = catalogue(cfg, state, notes)
     saved = load_json(cfg["data_dir"] / "favourites.json", {})
@@ -70,7 +71,7 @@ def set_favourite(cfg, identifier, favourite):
             or type(favourite) is not bool):
         raise PipelineError("Invalid favourite. Refresh the selected paper or note.")
     with favourites_lock(cfg):
-        state = load_json(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
+        state = load_state(cfg["data_dir"] / "state.json", {"papers": {}, "digests": {}})
         entries, aliases = catalogue(cfg, state, discover_notes(cfg))
         identifier = aliases.get(identifier, identifier)
         path = cfg["data_dir"] / "favourites.json"

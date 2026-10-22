@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from .core import PipelineError, load_json, run_lock, save_json
+from .state import load_state, save_state
+from .core import PipelineError, run_lock
 from .digests import track_manual_digests
 from .scholar import normalize_digest
 
@@ -81,7 +82,7 @@ def add_paper(cfg, day, link):
     with run_lock(cfg["data_dir"]):
         from .notes import daily_notes
         path = cfg["data_dir"] / "state.json"
-        state = load_json(path, {"papers": {}, "digests": {}, "last_collection": None})
+        state = load_state(path, {"papers": {}, "digests": {}, "last_collection": None})
         key = paper["key"]
         record = state["papers"].get(key)
         if record and record["status"] == "discarded":
@@ -96,6 +97,6 @@ def add_paper(cfg, day, link):
         manual = state["manual_digests"].setdefault(day, [])
         if key not in manual:
             manual.append(key)
-        save_json(path, state)
+        save_state(path, state)
         daily_notes(cfg, state)
         return {"key": key, "title": paper["title"], "day": day, "already_added": already_added}

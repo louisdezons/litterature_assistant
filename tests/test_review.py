@@ -301,3 +301,49 @@ def test_launcher_reuses_same_running_app(cfg, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_discard_survives_stale_writer_and_skips_refetch(cfg, monkeypatch):
+    """Simulate a writer whose lock is not shared with the review process."""
+    from litterature_assistant.state import load_state, save_state
+    import litterature_assistant.pipeline as pipeline
+    stale, key = seed(cfg)
+    decide(cfg, key, 'discard')
+    path = cfg['data_dir'] / 'state.json'
+    # Even an old process using a raw JSON write cannot hide the durable decision.
+    save_json(path, stale)
+    assert day_data(cfg, '2026-10-02')['papers'] == []
+    assert load_state(path)['papers'][key]['status'] == 'discarded'
+    def unexpected(*args, **kwargs):
+        pytest.fail('Discarded paper must not be downloaded or analyzed')
+    monkeypatch.setattr(pipeline, 'fetch_pdf', unexpected)
+    monkeypatch.setattr(pipeline, 'read_paper', unexpected)
+    fixture = cfg['root'] / 'fixture.json'
+    save_json(fixture, [{'paper_id': 123, 'title': 'A terrain paper', 'arxiv_id': '2504.08385'}])
+    report = run(cfg, date(2026, 10, 2), fixture=fixture, reanalyze=True, agent=FakeAgent(cfg))
+    assert report['agent_calls'] == report['papers_attempted'] == 0
+    assert day_data(cfg, '2026-10-02')['papers'] == []
+    save_state(path, stale)
+    assert stale['papers'][key]['status'] == 'discarded'
+    assert load_json(path)['papers'][key]['status'] == 'discarded'
+
+
+def test_discard_during_analysis_wins_over_finished_result(cfg, monkeypatch):
+    from litterature_assistant.state import save_state
+    import litterature_assistant.pipeline as pipeline
+    import copy
+    state, key = seed(cfg)
+    original = pipeline.read_paper
+    def discard_while_reading(*args, **kwargs):
+        result = original(*args, **kwargs)
+        concurrent = copy.deepcopy(state)
+        concurrent['papers'][key] = {'paper': {'key': key, 'scholar_id': '123'},
+                                     'status': 'discarded', 'review': 'discarded'}
+        save_state(cfg['data_dir'] / 'state.json', concurrent)
+        return result
+    monkeypatch.setattr(pipeline, 'read_paper', discard_while_reading)
+    report = run(cfg, date(2026, 10, 2), collect=False, agent=FakeAgent(cfg))
+    assert report['complete'] == 0 and report['discarded'] == 1
+    assert day_data(cfg, '2026-10-02')['papers'] == []
+    assert not (cfg['data_dir'] / 'papers' / key).exists()
+    assert not (cfg['vault_dir'] / '2026-10-02' / 'A terrain paper.md').exists()

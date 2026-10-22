@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 
 import pymupdf
 
-from .core import PipelineError, load_config, load_json, run_lock, save_json
+from .state import load_state, save_state
+from .core import PipelineError, load_config, load_json, run_lock
 from .pipeline import reading_order, run
 from .notes import daily_notes, migrate_flat_layout
 from .scholar import cli_json, login, normalize_digest, password_login
@@ -62,7 +63,7 @@ def main():
             if args.command == "analyze" or args.analyze:
                 report = run(cfg, args.date, collect=False, only_day=args.date.isoformat())
                 print(json.dumps(report, indent=2))
-                state = load_json(cfg["data_dir"] / "state.json")
+                state = load_state(cfg["data_dir"] / "state.json")
                 if any(state["papers"][k]["status"] not in ("complete", "discarded")
                        for k in state["digests"].get(args.date.isoformat(), [])):
                     return 2
@@ -95,7 +96,7 @@ def main():
                 return 2
         elif args.command == "status":
             report = {"last_finished_run": load_json(cfg["data_dir"] / "last-run.json")}
-            state = load_json(cfg["data_dir"] / "state.json")
+            state = load_state(cfg["data_dir"] / "state.json")
             if state:
                 records = [state["papers"][key] for key in reading_order(state)]
                 report["current_saved_progress"] = {
@@ -107,7 +108,7 @@ def main():
             print(json.dumps(report, indent=2))
         elif args.command == "render":
             with run_lock(cfg["data_dir"]):
-                state = load_json(cfg["data_dir"] / "state.json")
+                state = load_state(cfg["data_dir"] / "state.json")
                 if state is None:
                     raise PipelineError("No saved digest yet. Collect a digest first.")
                 backup = migrate_flat_layout(cfg, state) if args.migrate else None
@@ -119,7 +120,7 @@ def main():
         elif args.command == "attach":
             with run_lock(cfg["data_dir"]):
                 state_path = cfg["data_dir"] / "state.json"
-                state = load_json(state_path, {"papers": {}})
+                state = load_state(state_path, {"papers": {}})
                 if args.paper_key not in state["papers"]:
                     raise PipelineError("Unknown paper key. Collect a digest first; see the paper note's filename.")
                 if state["papers"][args.paper_key]["status"] == "discarded":
@@ -134,7 +135,7 @@ def main():
                 record.update(status="queued")
                 record.pop("result", None)
                 record.pop("error", None)
-                save_json(state_path, state)
+                save_state(state_path, state)
                 print("PDF attached. The next run will read it.")
         elif args.command == "run":
             report = run(cfg, args.date or datetime.now(ZoneInfo(cfg["timezone"])).date(),

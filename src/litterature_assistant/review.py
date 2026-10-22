@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 
+from .state import load_state, save_state
 from .core import END, START, PipelineError, atomic_write, load_json, run_lock, save_json
 from .documents import fetch_pdf
 
@@ -98,7 +99,7 @@ def decide(cfg, key, action, sync_feedback=False):
         raise PipelineError("Unknown review action.")
     with run_lock(cfg["data_dir"]):
         path = cfg["data_dir"] / "state.json"
-        state = load_json(path, {"papers": {}, "digests": {}})
+        state = load_state(path, {"papers": {}, "digests": {}})
         record = state["papers"].get(key)
         if record is None:
             raise PipelineError("Unknown paper.")
@@ -140,7 +141,7 @@ def decide(cfg, key, action, sync_feedback=False):
         record["reviewed_at"] = datetime.now(timezone.utc).isoformat()
         if sync_feedback:
             record["feedback"] = {"rating": -1 if action == "discard" else 1, "status": "pending"}
-        save_json(path, state)
+        save_state(path, state)
         purge_discarded(cfg, state)
         daily_notes(cfg, state)
         if sync_feedback:
@@ -151,7 +152,7 @@ def decide(cfg, key, action, sync_feedback=False):
                     record["paper"] = {"key": key, "scholar_id": record["paper"].get("scholar_id", "")}
             except PipelineError as error:
                 record["feedback"].update(status="failed", error=str(error))
-            save_json(path, state)
+            save_state(path, state)
         return {"review": record["review"], "feedback": record.get("feedback")}
 
 
@@ -159,7 +160,7 @@ def retry_feedback(cfg, key):
     from .scholar import rate_paper
     with run_lock(cfg["data_dir"]):
         path = cfg["data_dir"] / "state.json"
-        state = load_json(path, {"papers": {}})
+        state = load_state(path, {"papers": {}})
         record = state["papers"].get(key)
         if not record or not record.get("feedback"):
             raise PipelineError("No feedback to retry.")
@@ -172,5 +173,5 @@ def retry_feedback(cfg, key):
                 record["paper"] = {"key": key, "scholar_id": record["paper"].get("scholar_id", "")}
         except PipelineError as error:
             feedback.update(status="failed", error=str(error))
-        save_json(path, state)
+        save_state(path, state)
         return feedback
