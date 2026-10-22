@@ -1,12 +1,14 @@
 import threading
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 
-from litterature_assistant.core import save_json
+from litterature_assistant.core import PipelineError, load_json, run_lock, save_json
 from litterature_assistant.libraries import create_library, set_libraries
 from litterature_assistant.review import library_pdf
-from litterature_assistant.web import ReviewServer, reading_day_counts, reading_days
+from litterature_assistant.web import ReviewServer, empty_past_days, reading_day_counts, reading_days, remove_empty_days
 from test_personal_notes import personal
 from test_pipeline import cfg, make_pdf
 from test_review import seed
@@ -66,6 +68,71 @@ def test_days_endpoint_includes_counts(cfg):
                 data = response.json()
                 assert data['days'] == ['2026-10-02', '2026-10-01']
                 assert data['counts'] == {day: {'papers': 1, 'unread': 1} for day in data['days']}
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_remove_empty_days_preserves_data_and_restores_days_with_new_content(cfg):
+    state, key = seed(cfg, pdf=False)
+    state['papers'][key]['status'] = 'discarded'
+    save_json(cfg['data_dir'] / 'state.json', state)
+    before = {p: p.read_bytes() for root in (cfg['data_dir'], cfg['vault_dir'])
+              for p in root.rglob('*') if p.is_file()}
+    assert remove_empty_days(cfg)['removed'] == ['2026-10-02', '2026-10-01']
+    assert reading_days(cfg) == []
+    assert remove_empty_days(cfg)['removed'] == []
+    assert all(p.read_bytes() == content for p, content in before.items())
+    personal(cfg, day='2026-10-01')
+    assert reading_days(cfg) == ['2026-10-01']
+    state['papers'][key]['status'] = 'queued'
+    save_json(cfg['data_dir'] / 'state.json', state)
+    assert reading_days(cfg) == ['2026-10-02', '2026-10-01']
+
+
+def test_remove_empty_days_keeps_papers_notes_today_and_future(cfg):
+    state, _ = seed(cfg, pdf=False)
+    today = datetime.now(ZoneInfo(cfg['timezone'])).date()
+    dates = [(today + timedelta(days=offset)).isoformat() for offset in (-4, -3, -2, 0, 1)]
+    state['digests'].update({day: [] for day in dates})
+    save_json(cfg['data_dir'] / 'state.json', state)
+    personal(cfg, day=dates[1])
+    assert empty_past_days(cfg) == {dates[0], dates[2]}
+    assert set(remove_empty_days(cfg)['removed']) == {dates[0], dates[2]}
+    assert set(reading_days(cfg)) == {'2026-10-01', '2026-10-02', dates[1], dates[3], dates[4]}
+
+
+def test_remove_empty_days_respects_run_lock(cfg):
+    seed(cfg, pdf=False)
+    with run_lock(cfg['data_dir']):
+        with pytest.raises(PipelineError, match='already active'):
+            remove_empty_days(cfg)
+    assert not (cfg['data_dir'] / 'removed-empty-days.json').exists()
+
+
+def test_remove_empty_days_endpoint_rechecks_contents_and_requires_token(cfg):
+    state, key = seed(cfg, pdf=False)
+    state['digests']['2000-01-01'] = []
+    save_json(cfg['data_dir'] / 'state.json', state)
+    with ReviewServer(cfg, 0) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with httpx.Client(base_url=server.origin, trust_env=False) as client:
+                assert client.get('/api/days').json()['empty_past_days'] == ['2000-01-01']
+                assert client.post('/api/days/remove-empty', json={}).status_code == 403
+                # A paper arriving after the bar loaded must keep its day visible.
+                state['digests']['2000-01-01'] = [key]
+                save_json(cfg['data_dir'] / 'state.json', state)
+                headers = {'Origin': server.origin, 'X-Review-Token': server.token}
+                response = client.post('/api/days/remove-empty', json={}, headers=headers)
+                assert response.status_code == 200 and response.json() == {'removed': []}
+                state['digests']['2000-01-01'] = []
+                save_json(cfg['data_dir'] / 'state.json', state)
+                response = client.post('/api/days/remove-empty', json={}, headers=headers)
+                assert response.status_code == 200 and response.json() == {'removed': ['2000-01-01']}
+                assert '2000-01-01' not in client.get('/api/days').json()['days']
+                assert '2000-01-01' in load_json(cfg['data_dir'] / 'state.json')['digests']
         finally:
             server.shutdown()
             thread.join()

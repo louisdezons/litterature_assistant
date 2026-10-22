@@ -20,6 +20,8 @@ h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spac
 .local{font-size:.78rem;color:var(--muted);margin-right:12px}
 .local i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#64916e;margin-right:7px}
 .intro{display:flex;align-items:center;justify-content:space-between;padding:10px 42px;color:var(--muted);font-size:.84rem}
+.day-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap}
+.day-actions button{font-size:.78rem}
 .days{display:flex;overflow:auto;padding:0 36px 10px;gap:8px;border-bottom:1px solid var(--line);scrollbar-width:thin}
 .day{flex:none;min-width:95px;background:transparent;border-radius:14px;border:1px solid transparent;padding:13px 15px;text-align:left}
 .day small{display:block;font-size:.67rem;text-transform:uppercase;letter-spacing:.09em;margin-bottom:6px;color:var(--muted)}

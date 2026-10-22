@@ -4,6 +4,7 @@ const token = document.querySelector('meta[name="review-token"]').content;
 const feedbackChoices = new Map();
 let day = '', selected = '', selectedNote = '', days = [], current = null, generation = 0, busy = false, job = {};
 let dayCounts = {};
+let emptyPastDays = [], removingEmptyDays = false;
 let favourites = [], favouritesView = false, contentHTML = null;
 let libraries = [], libraryView = '', libraryTarget = null;
 const expandedLibraries = new Map();
@@ -290,6 +291,10 @@ function decorateContent(){
 function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? `Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
 function drawDays(){
   const hadTabFocus=document.activeElement?.getAttribute('role')==='tab';
+  const cleanup=$('remove-empty-days');
+  cleanup.disabled=removingEmptyDays||busy||job.status==='running'||!emptyPastDays.length;
+  cleanup.textContent=removingEmptyDays?'Removing…':'Remove empty past days';
+  cleanup.title=emptyPastDays.length?`Remove ${emptyPastDays.length} past ${emptyPastDays.length===1?'day':'days'} with no papers or personal notes from the bar. Vault files are kept.`:'No empty past days to remove.';
   $('date-count').textContent=`${days.length} reading days`;$('days').replaceChildren();
   for(const d of days){const dt=new Date(d+'T12:00:00'),b=el('button',undefined,'day');b.role='tab';b.setAttribute('aria-selected',String(d===day&&!favouritesView&&!libraryView));b.tabIndex=d===day?0:-1;b.append(el('small',dt.toLocaleDateString('en-GB',{weekday:'short',year:'numeric'})),el('span',dt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})));const counts=dayCounts[d];if(counts){const meta=el('span',undefined,'day-counts');meta.title='Unread: not added to a library and no PDF saved locally';meta.append(el('span',`${counts.papers} ${counts.papers===1?'paper':'papers'}`),el('span',`${counts.unread} unread`));b.append(meta);}b.onclick=()=>route(d);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();let i=days.indexOf(d);i=e.key==='Home'?0:e.key==='End'?days.length-1:(i+(e.key==='ArrowRight'?1:-1)+days.length)%days.length;route(days[i]);}};$('days').append(b);if(hadTabFocus&&d===day)b.focus({preventScroll:true});}
 }
@@ -338,7 +343,7 @@ function drawFeedback(){
 async function load(){
   const version=++generation;const hash=new URLSearchParams(location.hash.slice(1));
   const [list,saved,collections]=await Promise.all([api('/api/days'),api('/api/favourites'),api('/api/libraries')]);if(version!==generation)return;
-  days=list.days;dayCounts=list.counts||{};favourites=saved.favourites;libraries=collections.libraries;
+  days=list.days;dayCounts=list.counts||{};emptyPastDays=list.empty_past_days||[];favourites=saved.favourites;libraries=collections.libraries;
   const nextView=hash.get('view')==='favourites',nextLibrary=nextView?'':hash.get('library')||'';
   const nextDay=days.includes(hash.get('day'))?hash.get('day'):days[0]||'';
   const changed=nextDay!==day||selected!==(hash.get('paper')||'')||selectedNote!==(hash.get('note')||'')||nextView!==favouritesView||nextLibrary!==libraryView;day=nextDay;libraryView=nextLibrary;favouritesView=nextView;selected=hash.get('paper')||'';selectedNote=selected?'':hash.get('note')||'';displayJob(list.job);drawDays();
@@ -398,6 +403,19 @@ $('favourites-back').onclick=()=>route(day);
 $('favourite-search').oninput=drawFavourites;
 $('search').oninput=drawList;
 $('refresh').onclick=()=>load().catch(e=>notice(e.message,true));
+$('remove-empty-days').onclick=async()=>{
+  if(removingEmptyDays||busy||job.status==='running'||!emptyPastDays.length)return;
+  removingEmptyDays=true;++generation;drawDays();
+  try{
+    const result=await api('/api/days/remove-empty',{});
+    if(result.removed.includes(day)&&!favouritesView&&!libraryView){
+      const next=days.find(d=>!result.removed.includes(d))||'';
+      history.replaceState(null,'','#'+new URLSearchParams({day:next}));
+    }
+    notice(result.removed.length?`Removed ${result.removed.length} empty past ${result.removed.length===1?'day':'days'} from the bar.`:'No empty past days to remove.');
+  }catch(e){notice(e.message,true);}
+  finally{removingEmptyDays=false;await load().catch(e=>notice(e.message,true));}
+};
 $('open-add').onclick=()=>{$('arxiv-day').value=day||today;$('add-error').hidden=true;$('add-dialog').showModal();$('arxiv-link').focus();};
 $('close-add').onclick=()=>$('add-dialog').close();
 $('add-form').onsubmit=async e=>{

@@ -1,7 +1,7 @@
 """Local browser review app; Markdown remains the source of displayed notes."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import errno
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,13 +15,14 @@ import threading
 import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
 import webbrowser
+from zoneinfo import ZoneInfo
 
 import httpx
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
 from .state import load_state
-from .core import START, END, PipelineError, digest, load_json, run_lock
+from .core import START, END, PipelineError, digest, load_json, run_lock, save_json
 from .notes import daily_notes
 from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
 from .personal_notes import (PERSONAL_START, PERSONAL_END, discover_notes, find_note,
@@ -45,7 +46,32 @@ def reading_days(cfg):
     except PipelineError as error:
         if "already active" not in str(error):
             raise
-    return sorted(set(read_state(cfg)["digests"]) | {d for d, notes in discovered.items() if notes}, reverse=True)
+    state = read_state(cfg)
+    days = set(state["digests"]) | {d for d, notes in discovered.items() if notes}
+    removed = set(load_json(cfg["data_dir"] / "removed-empty-days.json", []))
+    return sorted(days - (removed & empty_past_days(cfg, state, discovered)), reverse=True)
+
+
+def empty_past_days(cfg, state=None, discovered=None):
+    """Use actual contents, since the bar's paper count excludes personal notes."""
+    state = read_state(cfg) if state is None else state
+    discovered = discover_notes(cfg) if discovered is None else discovered
+    today = datetime.now(ZoneInfo(cfg.get("timezone", "Europe/Paris"))).date().isoformat()
+    return {day for day, keys in state["digests"].items()
+            if day < today and not discovered.get(day)
+            and all(state["papers"].get(key, {}).get("status") == "discarded" for key in keys)}
+
+
+def remove_empty_days(cfg):
+    # Only remove navigation entries; retain digests, feedback and vault contents.
+    # Recheck under the same lock used by collection, analysis and review.
+    with run_lock(cfg["data_dir"]):
+        path = cfg["data_dir"] / "removed-empty-days.json"
+        removed = set(load_json(path, []))
+        eligible = empty_past_days(cfg)
+        newly_removed = eligible - removed
+        save_json(path, sorted(removed | eligible))
+        return {"removed": sorted(newly_removed, reverse=True)}
 
 
 def reading_day_counts(cfg, days):
@@ -312,7 +338,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, path.read_bytes(), kind)
             elif parsed.path == "/api/days":
                 days = reading_days(cfg)
-                self.respond(200, {"days": days, "counts": reading_day_counts(cfg, days), "job": self.server.job})
+                self.respond(200, {"days": days, "counts": reading_day_counts(cfg, days),
+                                   "empty_past_days": sorted(set(days) & empty_past_days(cfg), reverse=True),
+                                   "job": self.server.job})
             elif parsed.path == "/api/identity":
                 self.respond(200, {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))})
             elif parsed.path == "/api/day":
@@ -370,7 +398,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError()
             cfg = self.server.cfg
-            if self.path == "/api/favourite":
+            if self.path == "/api/days/remove-empty":
+                result = remove_empty_days(cfg)
+            elif self.path == "/api/favourite":
                 result = set_favourite(cfg, data["id"], data["favourite"])
             elif self.path == "/api/library":
                 result = create_library(cfg, data["name"], data.get("parent_id"))
