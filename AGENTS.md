@@ -23,4 +23,5 @@ into backups. This does not apply to paper figures, source assets, or user data.
 
 # Workflow
 Every time we open a new chat and implement a functionality or a fix, commit and push the
- modifications accordingly.
+modifications accordingly at the end of the chat. Whenever you think the task is done you can ask wether
+it is time to commit or not. But do not do so before being told.
