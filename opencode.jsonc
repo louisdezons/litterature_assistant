@@ -1,5 +1,17 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "mistral": {
+      "models": {
+        "zai-glm-5-3": {
+          "package": "@opencode/ai/providers/openai-compatible",
+          "settings": { "baseURL": "https://api.mistral.ai/v1" },
+          "compatibility": { "supportsStore": false },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] }
+        }
+      }
+    }
+  },
   "agents": {
     "reader": {
       "description": "Reading engine for the litterature-assistant pipeline; returns exactly one JSON object and uses no tools",
