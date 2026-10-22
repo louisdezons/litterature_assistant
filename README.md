@@ -235,6 +235,32 @@ The analyzed/pending counts refer to full-paper readings; previews do not count 
 `--collect-only` still collects metadata without invoking Codex or generating previews.
 The program never claims that an abstract-only entry is a full-paper reading.
 
+Each full-paper assessment has two independent **1–5 scores**, with every integer
+available:
+
+| Score | Thesis relevance: topic and experimental conditions | Exploration: adjacent research opportunities |
+| --- | --- | --- |
+| 1 | No meaningful overlap | No credible connected opportunity |
+| 2 | Tangential topic or largely mismatched conditions | Plausible connection, incremental ideas and limited evidence |
+| 3 | Related topic, substantial adaptation needed | Useful connection with solid experiments or a supported new idea |
+| 4 | Strong topic match, limited experimental mismatch | Clear opportunity with strong experiments or major supported novelty |
+| 5 | Direct topic match and closely matching conditions | Exceptional opportunity with robust results or a substantiated transformative advance |
+
+Topic fit and experimental conditions (environment, platform, sensors, real-world
+versus simulation setting, and constraints) drive relevance. Exploration rewards
+strong experimental results **or** major scientific novelty in connected topics;
+it is independent of direct thesis fit. A high exploration score can earn a deeper
+analysis even when relevance is low. Evidence quality remains a separate assessment.
+Insufficient information displays as **Not assessed**, never as a low score.
+Abstract previews provide provisional relevance and leave exploration unassessed
+until full-paper reading. Both scales and 1–5 keywords appear in the digest and
+paper note, with keywords immediately below the title, and in the reading sidebar.
+
+Older high/medium/low relevance labels display as 5/3/1 with an explicit legacy
+label. Existing readings are retained until the next analysis run reassesses both
+scales and adds keywords; cached page evidence is reused. `render` alone does not
+invent new assessments or keywords.
+
 Exit codes: 0 = successful run (or requested collection-only pass), 1 = setup/fatal error,
 2 = pending papers, collection failures, or incomplete readiness. No raw HTTP responses,
 passwords, magic links or private Codex logs are copied into notes.

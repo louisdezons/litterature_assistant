@@ -44,11 +44,13 @@ h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spac
 .paper-item{display:block;width:100%;background:transparent;text-align:left;padding:14px 11px;border-radius:10px;margin-bottom:3px;border:1px solid transparent}
 .paper-item.selected{background:#e9f1fa;border-color:#cbddef}
 .paper-title{font-size:.87rem;line-height:1.5;display:block}
+.paper-keywords{display:block;margin-top:5px;font-size:.72rem;line-height:1.5;color:var(--muted)}
 .paper-meta{margin-top:9px;display:flex;gap:6px;align-items:center;font-size:.65rem;color:var(--muted);flex-wrap:wrap}
 .badge{border-radius:10px;padding:3px 5px;background:#e8eef6}
-.badge.high{background:#e1ece1;color:#336444}
-.badge.medium{background:#f3ead9;color:#806333}
-.badge.low{background:#eee9e4;color:#856e5e}
+.badge.score-5,.badge.score-4{background:#e1ece1;color:#336444}
+.badge.score-3{background:#f3ead9;color:#806333}
+.badge.score-1,.badge.score-2{background:#eee9e4;color:#856e5e}
+.badge.exploration{background:#ebe6f4;color:#655080}
 .sidebar-footer{margin:25px 7px 0;padding-top:23px;border-top:1px solid var(--line)}
 .sidebar-footer button{width:100%;font-size:.85rem}
 .sidebar-footer p{font-size:.74rem;line-height:1.65;color:var(--muted)}

@@ -303,7 +303,18 @@ function drawList(){
   $('paper-list').replaceChildren();if(!current)return;
   $('paper-count').textContent=`${current.papers.length} papers · ${current.notes.length} notes`;
   const q=$('search').value.toLowerCase();
-  for(const p of current.papers.filter(p=>p.title.toLowerCase().includes(q))){const row=el('div',undefined,'paper-row'),b=el('button',undefined,'paper-item'+(p.key===selected?' selected':''));b.setAttribute('aria-current',p.key===selected?'page':'false');b.append(el('span',p.title,'paper-title'));const m=el('span',undefined,'paper-meta');m.append(el('span',p.priority+' relevance','badge '+p.priority),el('span',p.review==='kept'?'✓ In library':p.review==='summary_only'?'✓ Summary kept':p.status==='complete'?'To review':p.status));b.append(m);b.onclick=()=>route(day,p.key);row.append(b,favouriteButton(p));$('paper-list').append(row);}
+  for(const p of current.papers.filter(p=>[p.title,...(p.keywords||[])].join(' ').toLowerCase().includes(q))){
+    const row=el('div',undefined,'paper-row'),b=el('button',undefined,'paper-item'+(p.key===selected?' selected':''));
+    b.setAttribute('aria-current',p.key===selected?'page':'false');b.append(el('span',p.title,'paper-title'));
+    if(p.keywords?.length)b.append(el('span',p.keywords.join(' · '),'paper-keywords'));
+    const m=el('span',undefined,'paper-meta');
+    const relevance=el('span',`Relevance ${p.priority==null?'pending':p.priority+'/5'}${p.legacy_rating?' (legacy)':p.provisional?' (provisional)':''}`,'badge score-'+p.priority);
+    relevance.title='Thesis fit: research topic and experimental conditions. Legacy ratings await reassessment.';
+    const exploration=el('span',`Exploration ${p.exploration==null?'pending':p.exploration+'/5'}`,'badge exploration');
+    exploration.title='Related research directions supported by strong experiments or major scientific novelty.';
+    m.append(relevance,exploration,el('span',p.review==='kept'?'✓ In library':p.review==='summary_only'?'✓ Summary kept':p.status==='complete'?'To review':p.status));
+    b.append(m);b.onclick=()=>route(day,p.key);row.append(b,favouriteButton(p));$('paper-list').append(row);
+  }
   const notes=current.notes.filter(n=>(n.title+' '+n.filename).toLowerCase().includes(q));
   if(notes.length)$('paper-list').append(el('p','INDEPENDENT NOTES','note-list-heading eyebrow'));
   for(const n of notes){const row=el('div',undefined,'paper-row'),b=el('button',undefined,'paper-item'+(n.id===selectedNote?' selected':''));b.setAttribute('aria-current',n.id===selectedNote?'page':'false');b.append(el('span',n.title,'paper-title'));const m=el('span',undefined,'paper-meta');m.append(el('span','Personal note','badge'),el('span',n.saved?'✓ PDF saved':n.paper?'arXiv linked':'Link an arXiv paper'));b.append(m);b.onclick=()=>route(day,'',n.id);row.append(b,favouriteButton(n));$('paper-list').append(row);}

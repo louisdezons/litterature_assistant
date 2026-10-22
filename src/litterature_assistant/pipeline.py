@@ -99,7 +99,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
             papers = [state["papers"][key]["paper"] for key in state["digests"][day]
                       if state["papers"][key]["status"] != "discarded"
                       and not state["papers"][key].get("result")
-                      and not state["papers"][key].get("preview")
+                      and state["papers"][key].get("preview", {}).get("analysis_version") != ANALYSIS_VERSION
                       and state["papers"][key]["paper"].get("abstract", "").strip()]
             if not papers:
                 continue

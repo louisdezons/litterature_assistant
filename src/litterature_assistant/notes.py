@@ -12,9 +12,10 @@ from .state import apply_discards, apply_manual_additions
 from .core import START, PipelineError, atomic_write, load_json, save_json, update_note
 from .digests import backup_directory, is_collection_day, reconcile_calendar
 from .review import owned_note, saved_pdf, purge_discarded, without_generated
+from .scoring import keywords, score, score_label
 
 
-DIGEST_LIMITS = {"high": 70, "medium": 40, "low": 20, "unknown": 25}
+DIGEST_LIMITS = {5: 70, 4: 70, 3: 40, 2: 20, 1: 20}
 
 
 def safe_text(value: str) -> str:
@@ -25,11 +26,26 @@ def title_text(value: str) -> str:
     return re.sub(r"[\[\]\n\r]", " ", safe_text(value)).strip()
 
 
-def short_description(text: str, priority: str) -> str:
+def short_description(text: str, priority) -> str:
     text = re.sub(r"\s+", " ", text).strip()
     words = text.split()
-    limit = DIGEST_LIMITS.get(priority, 25)
+    limit = DIGEST_LIMITS.get(score(priority), 25)
     return " ".join(words[:limit]) + ("…" if len(words) > limit else "")
+
+
+def keyword_lines(assessment):
+    # Escape Markdown punctuation so keywords remain plain text under the title.
+    labels = [re.sub(r"([\\`*_{}\[\]()#+.!|<>~-])", r"\\\1", word) for word in keywords(assessment)]
+    return ["Keywords: " + " · ".join(labels), ""] if labels else []
+
+
+def assessment_lines(assessment, *, provisional=False):
+    prefix = "Provisional thesis relevance" if provisional else "Thesis relevance"
+    lines = [f"{prefix}: **{score_label(assessment.get('priority'))}** · "
+             f"Exploration: **{score_label(assessment.get('exploration'))}**", ""]
+    if isinstance(assessment.get("priority"), str) and score(assessment["priority"]) is not None:
+        lines += ["*Legacy relevance converted from high/medium/low to 5/3/1; reassessment pending.*", ""]
+    return lines
 
 
 def title_filename(title: str) -> str:
@@ -73,7 +89,8 @@ def paper_note(cfg, record, target):
     paper = record["paper"]
     folder = cfg["data_dir"] / "papers" / paper["key"]
     pdf = saved_pdf(cfg, paper["key"])
-    lines = [f"# {title_text(paper['title'])}", "", f"Authors: {safe_text(paper['authors'])}",
+    assessment = record.get("result") or record.get("preview") or {}
+    lines = [f"# {title_text(paper['title'])}", "", *keyword_lines(assessment), f"Authors: {safe_text(paper['authors'])}",
              f"Identifier: `{paper['identity']}`", f"Status: **{record['status']}**", ""]
     if paper["url"]:
         lines += [f"[Original paper](<{paper['url']}>)", ""]
@@ -84,8 +101,10 @@ def paper_note(cfg, record, target):
     lines += [f"Review: **{record.get('review', 'unreviewed').replace('_', ' ')}**", ""]
     result = record.get("result")
     if result:
-        lines += [f"Coverage: all {result['pages_read']} physical PDF pages supplied to the reading agent.",
-                  f"Thesis relevance: **{result['priority']}**", ""]
+        lines += [f"Coverage: all {result['pages_read']} physical PDF pages supplied to the reading agent.", ""]
+        lines += assessment_lines(result)
+        if result.get("exploration_reason"):
+            lines += ["Exploration rationale: " + safe_text(result["exploration_reason"]), ""]
         if result.get("quality"):
             lines += [f"Evidence quality: **{result['quality']}** · Analysis depth: **{result['depth']}**", "",
                       safe_text(result["quality_reason"]), ""]
@@ -114,8 +133,7 @@ def paper_note(cfg, record, target):
     else:
         if record.get("preview"):
             preview = record["preview"]
-            lines += ["## Abstract-based preview", "",
-                      f"Provisional thesis relevance: **{preview['priority']}**", "",
+            lines += ["## Abstract-based preview", "", *assessment_lines(preview, provisional=True),
                       safe_text(short_description(preview["blurb"], preview["priority"])), "",
                       "Full-paper analysis is pending. Evidence quality, figures, equations and research avenues have not yet been assessed.", ""]
         lines += [record.get("error", "Awaiting full-paper analysis."), "", "## Abstract from the digest", "",
@@ -199,15 +217,18 @@ def daily_notes(cfg, state):
             paper_note(cfg, record, cfg["vault_dir"] / day / filename)
             result = record.get("result")
             priority = result["priority"] if result else "unknown"
-            lines += [f"## [{title_text(paper['title'])}]({quote(filename)})", ""]
+            lines += [f"## [{title_text(paper['title'])}]({quote(filename)})", "",
+                      *keyword_lines(result or record.get("preview") or {})]
             if result:
-                lines += [f"**Relevance: {priority}**" + (f" · Evidence: {result['quality']}" if result.get("quality") else ""), "",
-                          safe_text(short_description(result.get("digest_blurb") or result["summary"], priority)), ""]
+                lines += assessment_lines(result)
+                if result.get("quality"):
+                    lines += [f"Evidence: **{result['quality']}**", ""]
+                lines += [safe_text(short_description(result.get("digest_blurb") or result["summary"], priority)), ""]
                 if record["status"] != "complete":
                     lines += ["*Analysis update pending.*", ""]
             elif record.get("preview"):
                 preview = record["preview"]
-                lines += [f"**Provisional relevance: {preview['priority']}** · *Abstract-based preview*", "",
+                lines += [*assessment_lines(preview, provisional=True), "*Abstract-based preview*", "",
                           safe_text(short_description(preview["blurb"], preview["priority"])), "",
                           "*Full-paper analysis pending.*", ""]
                 if record.get("error"):

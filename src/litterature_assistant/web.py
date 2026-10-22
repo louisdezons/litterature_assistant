@@ -24,6 +24,7 @@ from mdit_py_plugins.dollarmath import dollarmath_plugin
 from .state import load_state
 from .core import START, END, PipelineError, digest, load_json, run_lock, save_json
 from .notes import daily_notes
+from .scoring import keywords, score
 from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
 from .personal_notes import (PERSONAL_START, PERSONAL_END, discover_notes, find_note,
                              summary_with_personal, sync_personal_digests)
@@ -212,7 +213,10 @@ def day_data(cfg, day):
         result = record.get("result") or record.get("preview") or {}
         papers.append({"key": key, "title": paper["title"], "status": record["status"],
                        "favourite_id": "paper:" + key, "favourite": "paper:" + key in favourites,
-                       "priority": result.get("priority", "unknown"), "quality": result.get("quality"),
+                       "priority": score(result.get("priority")), "quality": result.get("quality"),
+                       "exploration": score(result.get("exploration")), "keywords": keywords(result),
+                       "legacy_rating": isinstance(result.get("priority"), str),
+                       "provisional": not bool(record.get("result")),
                        "review": record.get("review", "unreviewed"), "saved": bool(saved_pdf(cfg, key)),
                        "can_feedback": bool(paper.get("scholar_id") or paper.get("arxiv")), "feedback": record.get("feedback")})
     text = summary.read_text() if summary.exists() else ""

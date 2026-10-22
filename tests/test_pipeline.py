@@ -111,7 +111,10 @@ class FakeAgent:
                 {"kind": "figure", "page": numbers[0], "label": "Synthetic Figure",
                  "explanation": "Test only.", "latex": "", "bbox": [0, 0, 1, 1]}]}
         if "quality" in schema["properties"]:
-            return {"priority": "high", "quality": "mixed", "quality_reason": "Synthetic evidence assessment [p. 1]."}
+            return {"priority": 4, "exploration": 2,
+                    "exploration_reason": "Adjacent idea with limited novelty [p. 1].",
+                    "keywords": ["Terrain navigation", "Field experiments"],
+                    "quality": "mixed", "quality_reason": "Synthetic evidence assessment [p. 1]."}
         return {"summary": "Synthetic test summary.", "analysis": "Test analysis [p. 1].",
                 "relevance": "Test relevance.", "avenues": "Hypothesis only.", "digest_blurb": "Synthetic navigation finding relevant to the thesis.",
                 "selected_visuals": ["visual-1"]}
@@ -249,7 +252,7 @@ def test_preview_rejects_invented_or_duplicate_paper_keys():
     from litterature_assistant.agent import preview_papers
     class PreviewAgent:
         def ask(self, *args):
-            return {"papers": [{"key": "a", "priority": "high", "blurb": "Claim."}] * 2}
+            return {"papers": [{"key": "a", "priority": 4, "keywords": ["Navigation"], "blurb": "Claim."}] * 2}
     papers = [{"key": k, "title": k, "abstract": "Abstract"} for k in ("a", "b")]
     with pytest.raises(PipelineError, match="Invalid abstract previews"):
         preview_papers(PreviewAgent(), papers, "Navigation", "English")
@@ -265,7 +268,7 @@ def test_previews_are_published_before_full_reading(cfg, tmp_path, monkeypatch):
             if "papers" in schema["properties"]:
                 self.calls += 1
                 key = normalize_digest(json.loads(fixture.read_text()))[0]["key"]
-                return {"papers": [{"key": key, "priority": "high", "blurb": "A terrain navigation proposal."}]}
+                return {"papers": [{"key": key, "priority": 4, "keywords": ["Navigation"], "blurb": "A terrain navigation proposal."}]}
             return super().ask(prompt, schema, images)
     def check_preview_then_fail(*args):
         summary = (cfg["vault_dir"] / "2026-09-24" / "Summary.md").read_text()

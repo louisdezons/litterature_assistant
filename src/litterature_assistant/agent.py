@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
 
 from .core import PipelineError, digest, load_json, save_json
+from .scoring import score
 
 
 def obj(properties):
@@ -14,10 +16,14 @@ def obj(properties):
 
 
 STRING = {"type": "string"}
-ANALYSIS_VERSION = 2
+ANALYSIS_VERSION = 3
 READER_AGENT = "reader"
-RELEVANCE = {"type": "string", "enum": ["high", "medium", "low", "unknown"]}
+RELEVANCE = {"anyOf": [{"type": "integer", "enum": [1, 2, 3, 4, 5]}, {"type": "null"}]}
+KEYWORDS = {"type": "array", "items": {"type": "string", "pattern": r"\S"},
+            "minItems": 1, "maxItems": 5}
 ASSESSMENT_SCHEMA = obj({"priority": RELEVANCE,
+                         "exploration": RELEVANCE, "exploration_reason": STRING,
+                         "keywords": KEYWORDS,
                          "quality": {"type": "string", "enum": ["strong", "mixed", "weak", "uncertain"]},
                          "quality_reason": STRING})
 VISUAL = obj({"kind": {"type": "string", "enum": ["figure", "equation", "table"]},
@@ -29,15 +35,32 @@ FINAL_SCHEMA = obj({"summary": STRING, "analysis": STRING, "relevance": STRING,
                     "avenues": STRING, "digest_blurb": STRING,
                     "selected_visuals": {"type": "array", "items": STRING}})
 PREVIEW_SCHEMA = obj({"papers": {"type": "array", "items": obj({
-    "key": STRING, "priority": RELEVANCE, "blurb": STRING})}})
+    "key": STRING, "priority": RELEVANCE, "keywords": KEYWORDS, "blurb": STRING})}})
+
+RELEVANCE_GUIDANCE = """Thesis relevance (priority) is an integer from 1 to 5, based primarily on
+the research topic and experimental conditions, not fashionable methods or generic usefulness.
+Compare the scientific question and task, environment/terrain, platform, sensors, data regime,
+real-world versus simulation setting, and operating constraints with the supplied thesis.
+5: direct topic match and closely matching experimental conditions.
+4: strong topic match with a limited, explicit experimental mismatch.
+3: related topic with useful overlap but substantial adaptation or unverified conditions.
+2: tangential topic or largely mismatched experimental conditions.
+1: no meaningful topic or experimental overlap.
+Use null when thesis context or source information is insufficient to assess fit; missing
+experimental details cannot justify a 5. Explain material mismatches; do not infer thesis facts.
+Keywords: 1-5 distinct, concise topic or experimental-setting phrases grounded in the paper,
+in the requested language. Avoid generic filler, rating labels and unsupported claims."""
+
+BLURB_GUIDANCE = "Relevance 4-5: 45-70 words; 3: 25-40; 1-2: 10-20; unassessed: 15-25."
 
 
 def preview_papers(agent, papers, thesis, language):
     sources = [{k: paper[k] for k in ("key", "title", "abstract")} for paper in papers]
     answer = agent.ask(f"""Write abstract-based previews in {language} for these papers.
 Return exactly one entry for each supplied key. Summarize the authors' claimed contribution
-and its provisional relevance to the thesis. High relevance: 45-70 words; medium: 25-40;
-low: 10-20; unknown: 15-25. Assess relevance only, not evidence quality. These are abstracts,
+and its provisional relevance to the thesis. {BLURB_GUIDANCE}
+{RELEVANCE_GUIDANCE}
+Assess relevance only, not evidence quality or exploration. These are abstracts,
 not full papers: do not imply the methods or results have been verified, invent equations,
 or recommend adoption. Full-paper analysis will replace these previews later.
 Thesis context: {thesis}
@@ -51,13 +74,14 @@ Sources: {json.dumps(sources, ensure_ascii=False)}""", PREVIEW_SCHEMA)
             raise ValueError("Empty preview")
     except (ValueError, TypeError, KeyError):
         raise PipelineError("Invalid abstract previews; full-paper reading will continue.") from None
-    return {entry["key"]: entry for entry in answer["papers"]}
+    return {entry["key"]: dict(entry, analysis_version=ANALYSIS_VERSION) for entry in answer["papers"]}
 
 
-def analysis_depth(priority: str, quality: str) -> str:
-    if priority == "high" and quality in ("strong", "mixed"):
+def analysis_depth(priority, quality: str, exploration=None) -> str:
+    interest = max(score(priority) or 0, score(exploration) or 0)
+    if interest >= 4 and quality in ("strong", "mixed"):
         return "deep"
-    if priority == "high" or (priority == "medium" and quality in ("strong", "mixed")):
+    if interest >= 4 or (interest == 3 and quality in ("strong", "mixed")):
         return "standard"
     return "brief"
 
@@ -136,6 +160,14 @@ class CodexAgent:
 
 
 def validate(value, schema):
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                validate(value, option)
+                return
+            except (ValueError, TypeError):
+                pass
+        raise ValueError("No matching schema")
     kind = schema["type"]
     if kind == "object":
         if not isinstance(value, dict) or set(value) != set(schema["required"]):
@@ -155,6 +187,10 @@ def validate(value, schema):
         raise ValueError("Expected integer")
     elif kind == "number" and (type(value) not in (int, float) or not __import__("math").isfinite(value)):
         raise ValueError("Expected finite number")
+    elif kind == "null" and value is not None:
+        raise ValueError("Expected null")
+    if "pattern" in schema and not re.search(schema["pattern"], value):
+        raise ValueError("String does not match pattern")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError("Unexpected enum")
 
@@ -329,20 +365,34 @@ Extracted text is a helper; inspect images, particularly formulas, plots and tex
     assessment = load_json(assessment_path)
     if assessment is None:
         assessment = agent.ask(f"""Assess this paper BEFORE deciding how much analysis it deserves.
-Thesis relevance priority: high=directly addresses a thesis question or transferable method;
-medium=useful supporting idea with material adaptation; low=peripheral; unknown=insufficient context.
+{RELEVANCE_GUIDANCE}
+Exploration is a SEPARATE integer from 1 to 5: reward connected/adjacent research topics
+when backed by strong experimental results OR major scientific novelty demonstrated in the
+supplied evidence. Low direct thesis relevance does not cap exploration. Mere topical distance,
+author claims of novelty, venue, popularity or benchmark gains alone are not reasons for a high score.
+1: no credible adjacent connection or exploratory value.
+2: plausible connection, but incremental ideas and limited supporting evidence.
+3: useful adjacent connection with solid experiments or a meaningful supported new idea.
+4: clear adjacent opportunity with strong controlled experiments or a major supported novelty.
+5: exceptional adjacent opportunity with compelling, robust experimental results or a
+potentially transformative scientific advance substantiated by the paper.
+Use null if the connection or evidence cannot be assessed. A directly relevant paper may also
+score highly, but only if it opens a distinct, supported research direction beyond the thesis topic.
+exploration_reason: 30-60 words identifying the connection, experimental strength or scientific
+novelty, limitations and physical PDF page references. Distinguish demonstrated novelty from claims.
 Evidence quality: strong=claims supported by appropriate controls, baselines, evaluation and
 clear limitations; mixed=useful evidence with material weaknesses; weak=central claims poorly
 supported; uncertain=not enough information. Judge the supplied evidence, not venue, authors,
 citations or popularity. This is a provisional reading assessment, not independent peer review.
-quality_reason: 40-70 words citing PDF pages, explaining both relevance and evidence strength.
+quality_reason: 40-70 words citing PDF pages, explaining topic fit, experimental-condition
+alignment/mismatch and evidence strength.
 Do not infer missing thesis details. Return the requested JSON in {language}.
 Paper: {paper['title']}
 Thesis context: {thesis}
 Evidence from ALL {len(pages)} pages: {json.dumps(maps, ensure_ascii=False)}""", ASSESSMENT_SCHEMA)
         validate(assessment, ASSESSMENT_SCHEMA)
         save_json(assessment_path, assessment)
-    depth = analysis_depth(assessment["priority"], assessment["quality"])
+    depth = analysis_depth(assessment["priority"], assessment["quality"], assessment["exploration"])
     final_path = cache / f"synthesis-v{ANALYSIS_VERSION}-{depth}.json"
     result = load_json(final_path)
     if result is None:
@@ -352,8 +402,10 @@ Use this evidence-based assessment: {json.dumps(assessment)}. Required depth: {d
 Return summary, analysis (Markdown), relevance, avenues (label hypotheses as speculation),
 digest_blurb, and selected_visuals (IDs from the supplied list). The digest_blurb is a standalone,
 very short description joining the contribution and why it matters or does not matter to this
-thesis. Its length follows RELEVANCE: high=45-70 words, medium=25-40, low=10-20, unknown=15-25.
-Keep the paper note proportionate to its quality AND relevance; the daily blurb is not a second
+thesis. Its length follows RELEVANCE: {BLURB_GUIDANCE}
+If exploration is high, mention the supported adjacent opportunity in the blurb and discuss
+it in the analysis and avenues, even when direct relevance is low. Do not force direct transfer.
+Keep the paper note proportionate to evidence quality, relevance AND exploration; the daily blurb is not a second
 full summary. Never mechanically pad a weak paper. All paper-note word counts exclude the blurb.
 Keep [p. N] source references. Do not invent equation derivations or thesis facts. If thesis
 context is missing, say relevance cannot be assessed; if broad, state which details are missing.
