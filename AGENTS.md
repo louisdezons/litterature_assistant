@@ -10,7 +10,9 @@ Keep the existing Markdown notes connection to
 # Summary formatting
 
 When writing paper summaries and analyses, enclose mathematical expressions in `$...$`` or
-`$$ ... $$` delimiters. Do not use `\( ... \)` or `\[ ... \]` math delimiters.
+`$$ ... $$` delimiters. Prefer the single `$` to avoid skipping to mich lines in the resultimf .md file.
+(Even if it is written as an equation in the pdf, adapt to the length of the expression.)
+Do not use `\( ... \)` or `\[ ... \]` math delimiters.
 Keep the LaTeX syntax inside the delimiters intact.
 
 # Temporary development images
@@ -18,3 +20,7 @@ Keep the LaTeX syntax inside the delimiters intact.
 Delete temporary JPG/JPEG screenshots and other images created for development or
 visual verification after use. Do not retain them in the repository or copy them
 into backups. This does not apply to paper figures, source assets, or user data.
+
+# Workflow
+Every time we open a new chat and implement a functionality or a fix, commit and push the
+ modifications accordingly.
