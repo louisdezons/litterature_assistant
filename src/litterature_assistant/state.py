@@ -1,7 +1,40 @@
-"""Reading state with durable discard decisions independent of run snapshots."""
+"""Reading state with durable user decisions independent of run snapshots."""
+from datetime import date
 import re
 
 from .core import PipelineError, load_json, save_json
+
+
+def persist_manual_additions(path, state):
+    from .digests import track_manual_digests
+    track_manual_digests(state)
+    for day, keys in state["manual_digests"].items():
+        if date.fromisoformat(day).isoformat() != day:
+            raise PipelineError("Invalid manual digest date.")
+        for key in keys:
+            if not re.fullmatch(r"[a-f0-9]{20}", key):
+                raise PipelineError("Invalid manual paper key.")
+            record = state["papers"][key]
+            if record.get("status") == "discarded":
+                continue
+            # Separate immutable files survive stale snapshots and host/container
+            # advisory locks that are not shared across the Docker bind mount.
+            decision = path.parent / "manual-additions" / day / f"{key}.json"
+            if not decision.exists():
+                save_json(decision, record)
+
+
+def apply_manual_additions(path, state):
+    if state is None:
+        return state
+    for decision in sorted((path.parent / "manual-additions").glob("*/*.json")):
+        day, key = decision.parent.name, decision.stem
+        state.setdefault("papers", {}).setdefault(key, load_json(decision))
+        for field in ("manual_digests", "digests"):
+            keys = state.setdefault(field, {}).setdefault(day, [])
+            if key not in keys:
+                keys.append(key)
+    return state
 
 
 def apply_discards(path, state):
@@ -17,10 +50,12 @@ def apply_discards(path, state):
 
 
 def load_state(path, default=None):
-    return apply_discards(path, load_json(path, default))
+    return apply_discards(path, apply_manual_additions(path, load_json(path, default)))
 
 
 def save_state(path, state):
+    persist_manual_additions(path, state)
+    apply_manual_additions(path, state)
     # One permanent file per decision: a stale run cannot overwrite the ledger.
     # Also migrate old tombstones whenever the state is saved.
     for key, record in state["papers"].items():

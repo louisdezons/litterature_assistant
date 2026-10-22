@@ -155,6 +155,12 @@ explicit manual additions remain. Failed refreshes retain the previous membershi
 papers belonging to a current daily reading are queued for analysis; unused reading caches
 are retained for reuse.
 
+Manual arXiv additions are also recorded individually under `data/manual-additions/`.
+State loads, saves and note rendering merge these records so a run started before an
+import cannot remove it, including when the browser runs in Docker and collection runs
+on the Mac. Existing manual memberships are migrated on the next state save. Explicit
+discard decisions still take precedence.
+
 Older versions collected weekend fallback recommendations and kept removed entries in the
 processing ledger, so deleting their Obsidian folders only hid them until the next render.
 Runs and renders now retire those automatic weekend entries and remove obsolete generated

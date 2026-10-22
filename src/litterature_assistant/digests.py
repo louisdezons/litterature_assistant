@@ -14,17 +14,18 @@ def backup_directory(cfg):
 
 
 def manual_keys(state, day):
-    if "manual_digests" in state:
-        return state["manual_digests"].get(day, [])
-    # Older manual imports only recorded provenance on the paper itself.
-    return [key for key in state["digests"].get(day, [])
-            if state["papers"][key].get("source") == "manual_arxiv"]
+    # Older writers may omit an entry even when the index already exists.
+    legacy = [key for key in state["digests"].get(day, [])
+              if state["papers"][key].get("source") == "manual_arxiv"]
+    return list(dict.fromkeys(state.get("manual_digests", {}).get(day, []) + legacy))
 
 
 def track_manual_digests(state):
-    if "manual_digests" not in state:
-        state["manual_digests"] = {day: manual_keys(state, day) for day in state["digests"]
-                                   if manual_keys(state, day)}
+    manual = state.setdefault("manual_digests", {})
+    for day in state["digests"]:
+        keys = manual_keys(state, day)
+        if keys:
+            manual[day] = keys
 
 
 def reconcile_calendar(cfg, state):

@@ -175,3 +175,73 @@ def test_failed_refresh_retains_previous_membership(cfg, monkeypatch):
     assert report["collection_errors"]
     assert saved["digests"]["2026-09-25"] == [shared]
     assert saved["last_collection"] == state["last_collection"]
+
+
+def test_partial_manual_index_preserves_legacy_arxiv_import(cfg):
+    from litterature_assistant.digests import replace_digest
+    paper = normalize_digest([{"title": "Manual import", "arxiv_id": "2603.19312"}])[0]
+    key = paper["key"]
+    state = {"papers": {key: {"paper": paper, "status": "queued", "source": "manual_arxiv"}},
+             "digests": {"2026-10-16": [key]}, "manual_digests": {}}
+    replace_digest(cfg, state, "2026-10-16", [])
+    assert state["digests"]["2026-10-16"] == [key]
+    assert state["manual_digests"]["2026-10-16"] == [key]
+
+
+@pytest.mark.parametrize("legacy_writer", [False, True])
+def test_manual_addition_survives_stale_state_and_note_cleanup(cfg, monkeypatch, legacy_writer):
+    from copy import deepcopy
+    import litterature_assistant.arxiv as arxiv
+    from litterature_assistant.libraries import create_library, library_data, set_libraries
+    from litterature_assistant.state import load_state, save_state
+    from litterature_assistant.web import paper_data
+
+    day = "2026-10-16"
+    path = cfg["data_dir"] / "state.json"
+    stale = {"papers": {}, "digests": {day: []}, "manual_digests": {}, "last_collection": day}
+    save_json(path, stale)
+    paper = normalize_digest([{"title": "Manually added arXiv paper", "arxiv_id": "2603.19312"}])[0]
+    key = paper["key"]
+    monkeypatch.setattr(arxiv, "fetch_metadata", lambda link: paper)
+    arxiv.add_paper(cfg, day, paper["arxiv"])
+    identifier = create_library(cfg, "World-models")["id"]
+    set_libraries(cfg, "paper:" + key, [identifier])
+    note = cfg["vault_dir"] / day / "Manually added arXiv paper.md"
+    note.write_text(note.read_text() + "\nMy annotation.\n")
+
+    # The collector loaded its snapshot before the browser imported the paper.
+    (save_json if legacy_writer else save_state)(path, deepcopy(stale))
+    restored = load_state(path)
+    assert restored["digests"][day] == [key]
+    assert restored["manual_digests"][day] == [key]
+    assert restored["papers"][key]["paper"] == paper
+    # Rendering an old in-memory snapshot must not remove the manual note.
+    daily_notes(cfg, stale)
+    assert "My annotation." in note.read_text()
+    assert paper["title"] in paper_data(cfg, day, key)["html"]
+    member = library_data(cfg)["libraries"][0]["papers"][0]
+    assert member["sources"] == [{"day": day, "key": key, "title": "Daily paper"}]
+    assert member["paths"] == [f"{day}/{note.name}"]
+
+    fixture = cfg["root"] / "empty-digest.json"
+    save_json(fixture, [])
+    for _ in range(2):
+        run(cfg, date.fromisoformat(day), fixture=fixture, collect_only=True)
+        assert load_state(path)["digests"][day] == [key]
+
+
+def test_durable_manual_addition_does_not_undo_discard(cfg, monkeypatch):
+    import litterature_assistant.arxiv as arxiv
+    from litterature_assistant.state import load_state, save_state
+    paper = normalize_digest([{"title": "Discarded import", "arxiv_id": "2603.19312"}])[0]
+    monkeypatch.setattr(arxiv, "fetch_metadata", lambda link: paper)
+    arxiv.add_paper(cfg, "2026-10-16", paper["arxiv"])
+    path = cfg["data_dir"] / "state.json"
+    state = load_state(path)
+    state["papers"][paper["key"]]["status"] = "discarded"
+    save_state(path, state)
+    save_json(path, {"papers": {}, "digests": {}})
+    restored = load_state(path)
+    assert restored["papers"][paper["key"]]["status"] == "discarded"
+    daily_notes(cfg, restored)
+    assert not (cfg["vault_dir"] / "2026-10-16" / "Discarded import.md").exists()

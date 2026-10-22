@@ -8,7 +8,7 @@ import shutil
 import unicodedata
 from urllib.parse import quote
 
-from .state import apply_discards
+from .state import apply_discards, apply_manual_additions
 from .core import START, PipelineError, atomic_write, load_json, save_json, update_note
 from .digests import backup_directory, is_collection_day, reconcile_calendar
 from .review import owned_note, saved_pdf, purge_discarded, without_generated
@@ -175,6 +175,7 @@ def remove_obsolete_notes(cfg, state):
 
 
 def daily_notes(cfg, state):
+    apply_manual_additions(cfg["data_dir"] / "state.json", state)
     apply_discards(cfg["data_dir"] / "state.json", state)
     reconcile_calendar(cfg, state)
     remove_obsolete_notes(cfg, state)
