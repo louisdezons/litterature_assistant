@@ -245,3 +245,42 @@ def test_durable_manual_addition_does_not_undo_discard(cfg, monkeypatch):
     assert restored["papers"][paper["key"]]["status"] == "discarded"
     daily_notes(cfg, restored)
     assert not (cfg["vault_dir"] / "2026-10-16" / "Discarded import.md").exists()
+
+
+def test_manual_readd_moves_digest_and_refresh_cannot_restore_duplicate(cfg, monkeypatch):
+    from copy import deepcopy
+    import litterature_assistant.arxiv as arxiv
+    from litterature_assistant.libraries import create_library, library_data, set_libraries
+    from litterature_assistant.state import load_state, save_state
+    paper = normalize_digest([{"title": "Moved paper", "arxiv_id": "2610.17593"}])[0]
+    key = paper["key"]
+    monkeypatch.setattr(arxiv, "fetch_metadata", lambda link: paper)
+    path = cfg["data_dir"] / "state.json"
+    arxiv.add_paper(cfg, "2026-10-14", paper["arxiv"])
+    stale = load_state(path)
+    library = create_library(cfg, "Navigation")["id"]
+    set_libraries(cfg, "paper:" + key, [library])
+    stale["papers"][key]["preview"] = {"priority": "high", "blurb": "Retained reading"}
+    save_state(path, stale)
+    arxiv.add_paper(cfg, "2026-10-16", paper["arxiv"])
+
+    def check():
+        state = load_state(path)
+        assert [day for day, keys in state["digests"].items() if key in keys] == ["2026-10-16"]
+        assert [day for day, keys in state["manual_digests"].items() if key in keys] == ["2026-10-16"]
+        assert not (cfg["vault_dir"] / "2026-10-14" / "Moved paper.md").exists()
+        assert (cfg["vault_dir"] / "2026-10-16" / "Moved paper.md").exists()
+        assert state["papers"][key]["preview"]["blurb"] == "Retained reading"
+        member = library_data(cfg)["libraries"][0]["papers"][0]
+        assert member["sources"] == [{"day": "2026-10-16", "key": key, "title": "Daily paper"}]
+
+    check()
+    save_state(path, deepcopy(stale))
+    daily_notes(cfg, stale)
+    check()
+    fixture = cfg["root"] / "duplicate.json"
+    save_json(fixture, [{"title": paper["title"], "arxiv_id": paper["arxiv"]}])
+    run(cfg, date(2026, 10, 14), fixture=fixture, collect_only=True)
+    check()
+    assert arxiv.add_paper(cfg, "2026-10-16", paper["arxiv"])["already_added"]
+    check()

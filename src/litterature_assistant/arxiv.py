@@ -99,6 +99,8 @@ def add_paper(cfg, day, link):
         manual = state["manual_digests"].setdefault(day, [])
         if key not in manual:
             manual.append(key)
+        from .state import place_manual_paper
+        place_manual_paper(path, state, key, day)
         save_state(path, state)
         daily_notes(cfg, state)
         return {"key": key, "title": paper["title"], "day": day, "already_added": already_added,

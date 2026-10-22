@@ -165,6 +165,11 @@ and queues a new reading; it does not recover deleted PDFs or analyses. Restorat
 decisions are saved under `data/restorations/` so stale runs cannot reinstate an older
 discard. You can discard a restored paper again.
 
+**Add from arXiv** keeps the paper in the selected digest only. Adding an existing
+paper to another day moves its digest membership, preserving its reading, saved PDF,
+favourites and library assignments. The selected day is recorded in
+`data/manual-placements/` so refreshes and stale runs cannot recreate older duplicates.
+
 Older versions collected weekend fallback recommendations and kept removed entries in the
 processing ledger, so deleting their Obsidian folders only hid them until the next render.
 Runs and renders now retire those automatic weekend entries and remove obsolete generated

@@ -34,7 +34,28 @@ def apply_manual_additions(path, state):
             keys = state.setdefault(field, {}).setdefault(day, [])
             if key not in keys:
                 keys.append(key)
+    # An explicit add selects one day, superseding all earlier memberships,
+    # including legacy import records and later automatic recommendations.
+    for decision in sorted((path.parent / "manual-placements").glob("*.json")):
+        placement = load_json(decision)
+        key, day = decision.stem, placement["day"]
+        state.setdefault("papers", {}).setdefault(key, placement["record"])
+        for field in ("manual_digests", "digests"):
+            days = state.setdefault(field, {})
+            for previous, keys in days.items():
+                if previous != day:
+                    days[previous] = [existing for existing in keys if existing != key]
+            days[day] = list(dict.fromkeys(days.get(day, []) + [key]))
     return state
+
+
+def place_manual_paper(path, state, key, day):
+    """Move an explicitly added paper to its selected digest without losing its reading."""
+    if not re.fullmatch(r"[a-f0-9]{20}", key) or date.fromisoformat(day).isoformat() != day:
+        raise PipelineError("Invalid manual paper placement.")
+    save_json(path.parent / "manual-placements" / f"{key}.json",
+              {"day": day, "record": state["papers"][key]})
+    apply_manual_additions(path, state)
 
 
 def apply_discards(path, state):
