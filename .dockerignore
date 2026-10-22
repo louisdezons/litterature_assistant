@@ -1,6 +1,7 @@
 **
 !requirements.lock
 !pyproject.toml
+!reading-protocol.md
 !src/
 !src/**
 **/__pycache__/

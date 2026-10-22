@@ -23,5 +23,8 @@ testpaths = ["tests"]
 [tool.hatch.build.targets.wheel]
 artifacts = ["src/litterature_assistant/static/vendor/katex/**"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"reading-protocol.md" = "litterature_assistant/reading-protocol.md"
+
 [tool.hatch.build.targets.sdist]
 artifacts = ["src/litterature_assistant/static/vendor/katex/**"]

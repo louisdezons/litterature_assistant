@@ -105,6 +105,16 @@ normal setup method.** This project does not bypass browser verification.
    only the sections between the assistant's HTML comment markers; your writing outside
    these sections is preserved. Never edit those marker lines.
 
+The editable reading instructions are in [reading-protocol.md](reading-protocol.md).
+Both Codex and OpenCode load its sections for previews, page reading, scoring, analysis
+depth, synthesis, and discussions. Edit the prose while preserving the `##` section
+headings and `{{placeholders}}`; keep research facts in `thesis-context.md` and writing
+preferences in the protocol. The app first looks beside `config.toml`, then uses the
+shipped default. Changes take effect on subsequent operations without a worker restart.
+Existing notes stay as they are until you restart a paper's analysis or use `--reanalyze`;
+changed instructions invalidate the reading cache for that rerun. The file is also
+included in installed packages and Docker builds.
+
 Thesis context is in `thesis-context.md`, initialized to **multimodal navigation models for
 unstructured navigation**. It explicitly distinguishes that confirmed topic from inferred
 reading priorities and unknown implementation details. Add sensor modalities, platform,

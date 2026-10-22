@@ -6,6 +6,7 @@ WORKDIR /app
 COPY requirements.lock ./requirements.lock
 RUN pip install --no-cache-dir -r requirements.lock
 COPY pyproject.toml ./pyproject.toml
+COPY reading-protocol.md ./reading-protocol.md
 COPY src ./src
 COPY scripts/fetch_katex.py ./scripts/fetch_katex.py
 RUN python scripts/fetch_katex.py

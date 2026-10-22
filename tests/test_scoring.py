@@ -7,6 +7,7 @@ from litterature_assistant.agent import (ANALYSIS_VERSION, ASSESSMENT_SCHEMA, KE
 from litterature_assistant.core import load_json, save_json
 from litterature_assistant.notes import daily_notes, short_description
 from litterature_assistant.pipeline import run
+from litterature_assistant.reading_protocol import load_protocol
 from litterature_assistant.scoring import keywords, score_label
 from litterature_assistant.web import day_data, paper_data
 from test_pipeline import cfg, FakeAgent
@@ -94,6 +95,7 @@ def test_version_upgrade_reassesses_without_rereading_pages(cfg):
     save_json(path, state)
     # Simulate v2 assessment/synthesis caches, retaining expensive page evidence.
     cache = cfg["data_dir"] / "papers" / key / "reading" / state["papers"][key]["fingerprint"]
+    cache = cache / load_protocol(cfg).fingerprint
     for file in cache.glob(f"*-v{ANALYSIS_VERSION}*.json"):
         file.rename(file.with_name(file.name.replace(f"-v{ANALYSIS_VERSION}", "-v2")))
     agent = FakeAgent(cfg)
