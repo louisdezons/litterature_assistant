@@ -7,6 +7,7 @@ let dayCounts = {};
 let emptyPastDays = [], removingEmptyDays = false;
 let favourites = [], favouritesView = false, contentHTML = null;
 let libraries = [], libraryView = '', libraryTarget = null;
+let unclassified = [], unclassifiedView = false;
 const expandedLibraries = new Map();
 let libraryRenderKey = '', renderedLibraryView = '';
 const pendingFavourites = new Set();
@@ -247,20 +248,20 @@ function syncStars(){
 async function toggleFavourite(id){
   if(pendingFavourites.has(id))return;
   const favourite=!favourites.some(f=>f.id===id);pendingFavourites.add(id);++generation;syncStars();
-  try{const result=await api('/api/favourite',{id,favourite});++generation;favourites=result.favourites;notice(favourite?'Added to favourites.':'Removed from favourites.');if(favouritesView||libraryView)drawFavourites();}
+  try{const result=await api('/api/favourite',{id,favourite});++generation;favourites=result.favourites;notice(favourite?'Added to favourites.':'Removed from favourites.');if(favouritesView||libraryView||unclassifiedView)drawFavourites();}
   catch(e){notice(e.message,true);}
   finally{pendingFavourites.delete(id);syncStars();if(!pendingFavourites.size)await load().catch(e=>notice(e.message,true));}
 }
 function drawFavourites(){
-  const library=libraries.find(l=>l.id===libraryView),items=libraryView?(library?.papers||[]):favourites;
-  $('collection-title').textContent=libraryView?(library?libraryPath(library):'Library unavailable'):'Favourites';
-  $('collection-intro').textContent=libraryView?`${items.length} ${items.length===1?'paper':'papers'} · Saved in Libraries.md in your Obsidian vault.`:'Papers and personal notes you want to return to, across all your reading days.';
-  $('favourite-search').placeholder=libraryView?'Find a paper in this library…':'Find a favourite…';
-  $('favourite-search').setAttribute('aria-label',libraryView?'Find a paper in this library':'Find a favourite');
-  $('favourites-view').setAttribute('aria-label',libraryView?'Library papers':'Favourite papers and personal notes');
+  const library=libraries.find(l=>l.id===libraryView),items=unclassifiedView?unclassified:libraryView?(library?.papers||[]):favourites;
+  $('collection-title').textContent=unclassifiedView?'Unclassified':libraryView?(library?libraryPath(library):'Library unavailable'):'Favourites';
+  $('collection-intro').textContent=unclassifiedView?`${items.length} ${items.length===1?'paper':'papers'} across your digests, not assigned to any library.`:libraryView?`${items.length} ${items.length===1?'paper':'papers'} · Saved in Libraries.md in your Obsidian vault.`:'Papers and personal notes you want to return to, across all your reading days.';
+  $('favourite-search').placeholder=unclassifiedView?'Find an unclassified paper…':libraryView?'Find a paper in this library…':'Find a favourite…';
+  $('favourite-search').setAttribute('aria-label',unclassifiedView?'Find an unclassified paper':libraryView?'Find a paper in this library':'Find a favourite');
+  $('favourites-view').setAttribute('aria-label',unclassifiedView?'Unclassified digest papers':libraryView?'Library papers':'Favourite papers and personal notes');
   const list=$('favourite-list'),q=$('favourite-search').value.toLowerCase().trim();list.replaceChildren();
   const matches=items.filter(f=>[f.title,...f.sources.map(s=>s.title+' '+s.day)].join(' ').toLowerCase().includes(q));
-  if(!matches.length){const empty=el('div',undefined,'favourites-empty');empty.append(el('span','☆','empty-star'),el('h2',items.length?'No matching papers':libraryView?'This library is ready for papers':'Your favourites start here'),el('p',items.length?'Try another title, note or reading date.':libraryView?'Open a paper summary and choose Add to library to organize it here.':'Click a yellow star beside any daily paper or personal note to keep it here.'));list.append(empty);}
+  if(!matches.length){const empty=el('div',undefined,'favourites-empty');empty.append(el('span','☆','empty-star'),el('h2',items.length?'No matching papers':unclassifiedView?'No unclassified papers':libraryView?'This library is ready for papers':'Your favourites start here'),el('p',items.length?'Try another title, note or reading date.':unclassifiedView?'New digest papers appear here until you add them to a library.':libraryView?'Open a paper summary and choose Add to library to organize it here.':'Click a yellow star beside any daily paper or personal note to keep it here.'));list.append(empty);}
   for(const f of matches){
     const card=el('article',undefined,'favourite-card'),body=el('div',undefined,'favourite-body'),heading=el('h2');
     if(f.sources.length){const a=el('a',f.title);a.href=sourceHash(f.sources[0]);heading.append(a);}else heading.textContent=f.title;
@@ -269,7 +270,7 @@ function drawFavourites(){
     for(const source of f.sources){const a=el('a',`${source.note?'Personal note':'Daily reading'} · ${source.day}`);a.href=sourceHash(source);if(source.note)a.title=source.title;sources.append(a);}
     if(!f.sources.length)sources.append(el('span','The original reading entry is no longer available.'));
     if(f.url){try{const url=new URL(f.url);if(url.protocol==='https:'&&!url.username&&!url.password){const a=el('a','Open paper ↗');a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';sources.append(a);}}catch{}}
-    body.append(sources);const actions=el('div',undefined,'collection-actions');actions.append(favouriteButton({favourite_id:f.id,title:f.title}));if(libraryView){const edit=el('button','Edit libraries','quiet');edit.onclick=()=>openLibraryPicker({favourite_id:f.id,title:f.title});actions.append(edit);}card.append(body,actions);if(libraryView)makePaperDraggable(card,f,libraryView);list.append(card);
+    body.append(sources);const actions=el('div',undefined,'collection-actions');actions.append(favouriteButton({favourite_id:f.id,title:f.title}));if(libraryView||unclassifiedView){const edit=el('button',unclassifiedView?'Add to library':'Edit libraries','quiet');edit.onclick=()=>openLibraryPicker({favourite_id:f.id,title:f.title});actions.append(edit);}card.append(body,actions);if(libraryView)makePaperDraggable(card,f,libraryView);list.append(card);
   }
   syncStars();
 }
@@ -343,11 +344,12 @@ function drawFeedback(){
 async function load(){
   const version=++generation;const hash=new URLSearchParams(location.hash.slice(1));
   const [list,saved,collections]=await Promise.all([api('/api/days'),api('/api/favourites'),api('/api/libraries')]);if(version!==generation)return;
-  days=list.days;dayCounts=list.counts||{};emptyPastDays=list.empty_past_days||[];favourites=saved.favourites;libraries=collections.libraries;
-  const nextView=hash.get('view')==='favourites',nextLibrary=nextView?'':hash.get('library')||'';
+  days=list.days;dayCounts=list.counts||{};emptyPastDays=list.empty_past_days||[];favourites=saved.favourites;libraries=collections.libraries;unclassified=collections.unclassified||[];
+  const nextView=hash.get('view')==='favourites',nextUnclassified=hash.get('view')==='unclassified',nextLibrary=nextView||nextUnclassified?'':hash.get('library')||'';
   const nextDay=days.includes(hash.get('day'))?hash.get('day'):days[0]||'';
-  const changed=nextDay!==day||selected!==(hash.get('paper')||'')||selectedNote!==(hash.get('note')||'')||nextView!==favouritesView||nextLibrary!==libraryView;day=nextDay;libraryView=nextLibrary;favouritesView=nextView;selected=hash.get('paper')||'';selectedNote=selected?'':hash.get('note')||'';displayJob(list.job);drawDays();
-  const collectionView=favouritesView||!!libraryView;
+  const changed=nextDay!==day||selected!==(hash.get('paper')||'')||selectedNote!==(hash.get('note')||'')||nextView!==favouritesView||nextLibrary!==libraryView||nextUnclassified!==unclassifiedView;day=nextDay;libraryView=nextLibrary;favouritesView=nextView;unclassifiedView=nextUnclassified;selected=hash.get('paper')||'';selectedNote=selected?'':hash.get('note')||'';displayJob(list.job);drawDays();
+  const collectionView=favouritesView||!!libraryView||unclassifiedView;
+  $('unclassified-count').textContent=unclassified.length;$('open-unclassified').setAttribute('aria-pressed',String(unclassifiedView));$('open-unclassified').classList.toggle('selected',unclassifiedView);
   $('workspace').classList.toggle('show-favourites',collectionView);resizeLibrary();$('favourites-view').hidden=!collectionView;$('daily-sidebar').hidden=collectionView;drawLibraries();
   for(const id of ['reader-top','content','feedback-queue','paper-libraries'])$(id).hidden=collectionView;
   $('open-favourites').setAttribute('aria-pressed',String(favouritesView));$('main').setAttribute('aria-label',collectionView?'Paper collection':'Selected reading day');syncStars();
@@ -399,6 +401,7 @@ $('title-search').onkeydown=e=>{
 document.addEventListener('click',e=>{if(!$('title-search').contains(e.target))closeTitleSearch();});
 $('title-search').addEventListener('focusout',e=>{if(!$('title-search').contains(e.relatedTarget))closeTitleSearch();});
 $('open-favourites').onclick=()=>{location.hash=new URLSearchParams({view:'favourites',...(day?{day}:{})}).toString();};
+$('open-unclassified').onclick=()=>{location.hash=new URLSearchParams({view:'unclassified',...(day?{day}:{})}).toString();};
 $('favourites-back').onclick=()=>route(day);
 $('favourite-search').oninput=drawFavourites;
 $('search').oninput=drawList;
@@ -408,7 +411,7 @@ $('remove-empty-days').onclick=async()=>{
   removingEmptyDays=true;++generation;drawDays();
   try{
     const result=await api('/api/days/remove-empty',{});
-    if(result.removed.includes(day)&&!favouritesView&&!libraryView){
+    if(result.removed.includes(day)&&!favouritesView&&!libraryView&&!unclassifiedView){
       const next=days.find(d=>!result.removed.includes(d))||'';
       history.replaceState(null,'','#'+new URLSearchParams({day:next}));
     }
@@ -420,7 +423,7 @@ $('open-add').onclick=()=>{$('arxiv-day').value=day||today;$('add-error').hidden
 $('close-add').onclick=()=>$('add-dialog').close();
 $('add-form').onsubmit=async e=>{
   e.preventDefault();const chosen=$('arxiv-day').value,analyze=$('analyze-added').checked;$('add-submit').disabled=true;$('add-error').hidden=true;
-  try{const r=await api('/api/arxiv',{day:chosen,link:$('arxiv-link').value});$('add-dialog').close();$('arxiv-link').value='';notice(r.already_added?'This paper is already in the selected day.':`Added “${r.title}” to ${chosen}.`);route(chosen);if(analyze){try{displayJob(await api('/api/analyze',{day:chosen}));}catch(err){notice(`Paper added. ${err.message} Use Analyze this day to retry.`,true);}}await load();}
+  try{const r=await api('/api/arxiv',{day:chosen,link:$('arxiv-link').value});$('add-dialog').close();$('arxiv-link').value='';notice(r.restored?`Restored “${r.title}” to ${chosen}.`:r.already_added?'This paper is already in the selected day.':`Added “${r.title}” to ${chosen}.`);route(chosen);if(analyze){try{displayJob(await api('/api/analyze',{day:chosen}));}catch(err){notice(`Paper added. ${err.message} Use Analyze this day to retry.`,true);}}await load();}
   catch(err){$('add-error').textContent=err.message;$('add-error').hidden=false;}finally{$('add-submit').disabled=false;}
 };
 $('analyze').onclick=async()=>{try{$('analyze').disabled=true;displayJob(await api('/api/analyze',{day}));drawReview();}catch(e){notice(e.message,true);$('analyze').disabled=false;}};

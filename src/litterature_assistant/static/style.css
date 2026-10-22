@@ -238,6 +238,7 @@ main{padding:25px 22px 60px}
 
 /* Named libraries stay available beside daily reading and collections. */
 .libraries-nav{min-width:0}
+.unclassified-tab{margin-top:16px;border-top:1px solid var(--line);border-radius:0 0 10px 10px}
 .library-sidebar{min-width:0;min-height:calc(100vh - 265px);border-right:0}
 .libraries-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 8px 10px}
 .libraries-heading button{font-size:.8rem;padding:7px 9px}

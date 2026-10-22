@@ -162,7 +162,9 @@ def link_arxiv(cfg, day, identifier, link, download=False):
         note = find_note(cfg, day, identifier)  # Revalidate after the network request.
         state = load_state(cfg["data_dir"] / "state.json", {"papers": {}})
         if state["papers"].get(paper["key"], {}).get("status") == "discarded":
-            raise PipelineError("This paper was discarded. Linking it would restore removed data.")
+            from .state import restore_paper, save_state
+            restore_paper(cfg["data_dir"] / "state.json", state, paper)
+            save_state(cfg["data_dir"] / "state.json", state)
         path = cfg["data_dir"] / "personal-note-links.json"
         associations = load_json(path, {})
         associations.setdefault(day, {})[note["filename"]] = {"paper": paper}

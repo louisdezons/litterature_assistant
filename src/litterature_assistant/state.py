@@ -1,5 +1,5 @@
 """Reading state with durable user decisions independent of run snapshots."""
-from datetime import date
+from datetime import date, datetime, timezone
 import re
 
 from .core import PipelineError, load_json, save_json
@@ -41,12 +41,31 @@ def apply_discards(path, state):
     if state is None:
         return state
     papers = state.setdefault("papers", {})
+    restores = {p.stem: load_json(p) for p in (path.parent / "restorations").glob("*.json")}
     for decision in (path.parent / "discards").glob("*.json"):
         record = load_json(decision)
         key = decision.stem
-        if papers.get(key, {}).get("status") != "discarded":
+        restored = restores.get(key)
+        if restored and restored["restored_at"] > record.get("reviewed_at", ""):
+            continue
+        restores.pop(key, None)
+        if (papers.get(key, {}).get("status") != "discarded"
+                or papers[key].get("reviewed_at") != record.get("reviewed_at")):
             papers[key] = record
+    for key, restored in restores.items():
+        current = papers.get(key, {})
+        if current.get("restored_at") != restored["restored_at"] or current.get("status") == "discarded":
+            papers[key] = restored
     return state
+
+
+def restore_paper(path, state, paper):
+    """An explicit re-add supersedes a discard, including in stale run snapshots."""
+    key = paper["key"]
+    record = {"paper": paper, "status": "queued", "source": "manual_arxiv",
+              "restored_at": datetime.now(timezone.utc).isoformat()}
+    save_json(path.parent / "restorations" / f"{key}.json", record)
+    state["papers"][key] = record
 
 
 def load_state(path, default=None):
@@ -64,7 +83,7 @@ def save_state(path, state):
         if not re.fullmatch(r"[a-f0-9]{20}", key):
             raise PipelineError("Invalid discarded paper key.")
         decision = path.parent / "discards" / f"{key}.json"
-        if not decision.exists():
+        if not decision.exists() and not (path.parent / "restorations" / f"{key}.json").exists():
             save_json(decision, record)
     apply_discards(path, state)
     save_json(path, state)

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 
-from .state import load_state, save_state
+from .state import apply_discards, load_state, save_state
 from .core import END, START, PipelineError, atomic_write, load_json, run_lock, save_json
 from .documents import fetch_pdf
 
@@ -51,6 +51,7 @@ def without_generated(path):
 
 def purge_discarded(cfg, state):
     """Idempotent cleanup, also retried by render/run after an interrupted discard."""
+    apply_discards(cfg["data_dir"] / "state.json", state)
     discarded = {key for key, r in state["papers"].items() if r["status"] == "discarded"}
     if not discarded:
         return
@@ -141,6 +142,8 @@ def decide(cfg, key, action, sync_feedback=False):
         record["reviewed_at"] = datetime.now(timezone.utc).isoformat()
         if sync_feedback:
             record["feedback"] = {"rating": -1 if action == "discard" else 1, "status": "pending"}
+        if action == "discard":
+            save_json(path.parent / "discards" / f"{key}.json", record)
         save_state(path, state)
         purge_discarded(cfg, state)
         daily_notes(cfg, state)

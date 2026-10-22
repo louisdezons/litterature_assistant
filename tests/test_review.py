@@ -166,8 +166,40 @@ def test_arxiv_add_is_idempotent_and_survives_digest_refresh(cfg, monkeypatch):
     assert len(state['digests']['2026-10-02']) == 2
     assert 'Manual addition' in (cfg['vault_dir'] / '2026-10-02' / 'Summary.md').read_text()
     decide(cfg, paper['key'], 'discard')
-    with pytest.raises(PipelineError, match='previously discarded'):
-        add_paper(cfg, '2026-10-02', '2504.08385')
+    restored = add_paper(cfg, '2026-10-02', '2504.08385')
+    assert restored['restored'] and not restored['already_added']
+    assert paper['key'] in [p['key'] for p in day_data(cfg, '2026-10-02')['papers']]
+
+
+def test_explicit_readd_supersedes_stale_discard_but_can_be_discarded_again(cfg, monkeypatch):
+    from copy import deepcopy
+    from litterature_assistant.state import load_state, save_state
+    from litterature_assistant.review import purge_discarded
+    import litterature_assistant.arxiv as arxiv
+    initial, key = seed(cfg, pdf=False)
+    paper = initial['papers'][key]['paper']
+    monkeypatch.setattr(arxiv, 'fetch_metadata', lambda link: paper)
+    path = cfg['data_dir'] / 'state.json'
+    decide(cfg, key, 'discard')
+    discarded = load_state(path)
+    assert add_paper(cfg, '2026-10-16', paper['arxiv'])['restored']
+    for stale in (initial, discarded):
+        save_state(path, deepcopy(stale))
+        current = load_state(path)
+        assert current['papers'][key]['status'] == 'queued'
+        assert key in current['digests']['2026-10-16']
+        purge_discarded(cfg, deepcopy(stale))
+        daily_notes(cfg, deepcopy(stale))
+        assert key in [p['key'] for p in day_data(cfg, '2026-10-16')['papers']]
+    restored = load_state(path)
+    restored['papers'][key]['preview'] = {'priority': 'high', 'blurb': 'New preview'}
+    save_state(path, restored)
+    assert load_state(path)['papers'][key]['preview']['blurb'] == 'New preview'
+    decide(cfg, key, 'discard')
+    save_state(path, restored)
+    assert load_state(path)['papers'][key]['status'] == 'discarded'
+    assert add_paper(cfg, '2026-10-16', paper['arxiv'])['restored']
+    assert load_state(path)['papers'][key]['status'] == 'queued'
 
 
 def test_arxiv_metadata_matches_requested_entry(cfg, monkeypatch):

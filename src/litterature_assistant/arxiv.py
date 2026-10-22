@@ -85,18 +85,21 @@ def add_paper(cfg, day, link):
         state = load_state(path, {"papers": {}, "digests": {}, "last_collection": None})
         key = paper["key"]
         record = state["papers"].get(key)
-        if record and record["status"] == "discarded":
-            raise PipelineError("This paper was previously discarded; it has not been re-added.")
+        restored = bool(record and record["status"] == "discarded")
+        if restored:
+            from .state import restore_paper
+            restore_paper(path, state, paper)
         track_manual_digests(state)
         if not record:
             state["papers"][key] = {"paper": paper, "status": "queued", "source": "manual_arxiv"}
         keys = state["digests"].setdefault(day, [])
-        already_added = key in keys
-        if not already_added:
+        already_added = key in keys and not restored
+        if key not in keys:
             keys.append(key)
         manual = state["manual_digests"].setdefault(day, [])
         if key not in manual:
             manual.append(key)
         save_state(path, state)
         daily_notes(cfg, state)
-        return {"key": key, "title": paper["title"], "day": day, "already_added": already_added}
+        return {"key": key, "title": paper["title"], "day": day, "already_added": already_added,
+                "restored": restored}

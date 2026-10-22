@@ -159,7 +159,11 @@ Manual arXiv additions are also recorded individually under `data/manual-additio
 State loads, saves and note rendering merge these records so a run started before an
 import cannot remove it, including when the browser runs in Docker and collection runs
 on the Mac. Existing manual memberships are migrated on the next state save. Explicit
-discard decisions still take precedence.
+discard decisions still take precedence unless you explicitly re-add the paper.
+Re-adding through arXiv (including linking it to a personal note) restores fresh metadata
+and queues a new reading; it does not recover deleted PDFs or analyses. Restoration
+decisions are saved under `data/restorations/` so stale runs cannot reinstate an older
+discard. You can discard a restored paper again.
 
 Older versions collected weekend fallback recommendations and kept removed entries in the
 processing ledger, so deleting their Obsidian folders only hid them until the next render.
@@ -451,6 +455,11 @@ with its paper link when available.
 ### Libraries / paper categories
 
 Use **+ New** under **Libraries** in the left sidebar to create a category.
+The **Unclassified** tab below the libraries lists all active digest papers that belong
+to no library, once per paper with links to each reading day. Use **Add to library** on
+a card to classify it; it leaves this view as soon as a library is assigned. Saved PDFs
+and favourites alone do not count as a category. Discarded papers and standalone notes
+are excluded.
 Open a paper summary and choose **Add to library**, select one or more categories,
 then **Save libraries**. Uncheck a category to remove that label. Click a library
 in the sidebar to expand it, then **View library** to browse and search its papers across all reading days.

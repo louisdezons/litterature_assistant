@@ -113,7 +113,13 @@ def persist(cfg, saved, entries):
     path = cfg["data_dir"] / "libraries.json"
     if saved != load_json(path, None):
         save_json(path, saved)
-    return {"libraries": libraries}
+    classified = {identifier for library in saved.values() for identifier in library["members"]}
+    unclassified = [{**entry, "id": identifier,
+                     "sources": [source for source in entry["sources"] if "key" in source]}
+                    for identifier, entry in entries.items()
+                    if identifier not in classified and any("key" in source for source in entry["sources"])]
+    unclassified.sort(key=lambda paper: (paper["title"].casefold(), paper["id"]))
+    return {"libraries": libraries, "unclassified": unclassified}
 
 
 def library_data(cfg):

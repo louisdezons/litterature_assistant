@@ -42,6 +42,25 @@ def test_multiple_categories_persist_with_relative_obsidian_links(cfg):
     assert [len(l['papers']) for l in library_data(cfg)['libraries']] == [0, 1]
 
 
+def test_unclassified_includes_only_unique_active_digest_papers(cfg):
+    from litterature_assistant.core import save_json
+    state, key = seed(cfg, pdf=False)
+    orphan = normalize_digest([{'title': 'Cached only', 'paper_id': 999}])[0]
+    state['papers'][orphan['key']] = {'paper': orphan, 'status': 'queued'}
+    save_json(cfg['data_dir'] / 'state.json', state)
+    personal(cfg)
+    items = library_data(cfg)['unclassified']
+    assert [p['id'] for p in items] == ['paper:' + key]
+    assert [s['day'] for s in items[0]['sources']] == ['2026-10-02', '2026-10-01']
+    category = create_library(cfg, 'Navigation')['id']
+    child = create_library(cfg, 'Terrain', category)['id']
+    assert set_libraries(cfg, 'paper:' + key, [child])['unclassified'] == []
+    assert library_data(cfg)['unclassified'] == []
+    assert len(set_libraries(cfg, 'paper:' + key, [])['unclassified']) == 1
+    decide(cfg, key, 'discard')
+    assert library_data(cfg)['unclassified'] == []
+
+
 @pytest.mark.parametrize('name', ['', '   ', 'a' * 81, 'one\ntwo', 'bad\x00name', [], None])
 def test_invalid_names(cfg, name):
     with pytest.raises(PipelineError):

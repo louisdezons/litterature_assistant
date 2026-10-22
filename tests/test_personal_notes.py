@@ -137,8 +137,9 @@ def test_shared_paper_discard_removes_association_not_personal_note(cfg, monkeyp
     decide(cfg, p['key'], 'discard')
     assert path.read_bytes() == original and not library_pdf(cfg, p['key']).exists()
     assert find_note(cfg, '2026-10-05', identifier)['paper'] is None
-    with pytest.raises(PipelineError, match='discarded'):
-        link_arxiv(cfg, '2026-10-05', identifier, p['arxiv'])
+    link_arxiv(cfg, '2026-10-05', identifier, p['arxiv'])
+    assert find_note(cfg, '2026-10-05', identifier)['paper']['key'] == p['key']
+    assert path.read_bytes() == original
 
 
 def test_skips_symlinks_and_nested_files(cfg, tmp_path):
