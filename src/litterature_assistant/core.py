@@ -53,6 +53,14 @@ def load_config(path: Path) -> dict:
         cfg[name] = (path.parent / target).resolve()
     library = Path(cfg.get("library_dir", str(cfg["data_dir"] / "library"))).expanduser()
     cfg["library_dir"] = (path.parent / library).resolve()
+    if "obsidian_vault" in cfg or "obsidian_vault_root" in cfg:
+        if not all(isinstance(cfg.get(name), str) and cfg[name].strip()
+                   for name in ("obsidian_vault", "obsidian_vault_root")):
+            raise PipelineError("Set both obsidian_vault (vault name or ID) and obsidian_vault_root.")
+        target = Path(cfg["obsidian_vault_root"]).expanduser()
+        cfg["obsidian_vault_root"] = (path.parent / target).resolve()
+        if not cfg["vault_dir"].is_relative_to(cfg["obsidian_vault_root"]):
+            raise PipelineError("vault_dir must be inside obsidian_vault_root.")
     ZoneInfo(cfg.get("timezone", "Europe/Paris"))
     for name in ("lookback_days", "max_pdf_mb", "max_pdf_pages"):
         if type(cfg[name]) is not int or cfg[name] < 1:

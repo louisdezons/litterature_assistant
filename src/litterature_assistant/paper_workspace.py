@@ -7,16 +7,19 @@ import re
 import shutil
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
-from .agent import CodexAgent, discuss_paper, read_paper
+from .agent import CodexAgent, discuss_paper, read_paper, summarize_discussion
 from .core import END, START, PipelineError, atomic_write, digest, load_json, note_with_generated, run_lock, save_json
 from .documents import crop_visual, extract, fetch_pdf
 from .notes import daily_summary, paper_note, safe_text
 from .pipeline import thesis_context
 from .review import owned_note, paper_folder, saved_pdf
 from .state import load_state, save_state
+
+
+WORKER_VERSION = 5
 
 
 def paper_context(cfg, day, key):
@@ -35,25 +38,54 @@ def paper_context(cfg, day, key):
     return state, path
 
 
+def obsidian_note_url(cfg, path):
+    if cfg.get("obsidian_vault"):
+        try:
+            relative = path.resolve().relative_to(cfg["obsidian_vault_root"])
+        except ValueError:
+            raise PipelineError("The note is outside the configured Obsidian vault.") from None
+        params = {"vault": cfg["obsidian_vault"], "file": relative.as_posix()}
+    else:
+        params = {"path": str(path.resolve())}
+    # Obsidian uses URI percent encoding, not form encoding (spaces must not become '+').
+    return "obsidian://open?" + urlencode(params, quote_via=quote)
+
+
 def prepare_personal_analysis(cfg, day, key):
     with run_lock(cfg["data_dir"]):
         _, path = paper_context(cfg, day, key)
+        url = obsidian_note_url(cfg, path)
         old = path.read_text()
         if old.count(START) != 1 or old.count(END) != 1 or old.index(START) > old.index(END):
             raise PipelineError("The generated section is malformed; the note was left untouched.")
         prefix = old.split(START, 1)[0]
-        if not re.search(r"(?mi)^#{1,6}\s+My analysis\s*$", prefix):
-            section = ("## My analysis\n\n"
-                       "<!-- Your own interpretation, questions, and research connections. "
-                       "This section is preserved when the AI analysis is refreshed. -->\n\n"
-                       "### Interpretation\n\n\n### Questions\n\n\n### Research connections\n\n\n---\n\n")
+        new = old
+        heading = re.search(r"(?mi)^#{1,6}[ \t]+My analysis[ \t]*$", prefix)
+        if not heading:
+            section = "## My analysis\n\n\n"
             # Keep any YAML properties at the beginning of an existing note.
             frontmatter = re.match(r"\A---\r?\n.*?\r?\n---(?:\r?\n|$)", old, re.S)
             offset = frontmatter.end() if frontmatter else 0
+            new = old[:offset] + section + old[offset:]
+        else:
+            # Only migrate our old template, preserving any personal writing.
+            comment = ("<!-- Your own interpretation, questions, and research connections. "
+                       "This section is preserved when the AI analysis is refreshed. -->")
+            section = prefix[heading.end():]
+            if section.lstrip().startswith(comment):
+                section = section.replace(comment, "", 1)
+                section = re.sub(
+                    r"(?m)^### (?:Interpretation|Questions|Research connections)[ \t]*\n"
+                    r"\s*(?=^#{1,6}[ \t]|^---[ \t]*$|\Z)", "", section)
+                # Remove the old separator when the whole template was empty.
+                if section.strip() == "---":
+                    section = "\n\n\n"
+                new = prefix[:heading.end()] + section + old[len(prefix):]
+        if new != old:
             if path.read_text() != old:
                 raise PipelineError("The note changed while preparing it. Please retry.")
-            atomic_write(path, old[:offset] + section + old[offset:])
-        return {"url": "obsidian://open?" + urlencode({"path": str(path.absolute())})}
+            atomic_write(path, new)
+        return {"url": url}
 
 
 def chat_path(cfg, key):
@@ -77,24 +109,34 @@ def discussion_marker(message_id):
 
 
 def add_to_analysis(cfg, day, key, message_id):
-    with run_lock(cfg["data_dir"]):
-        _, path = paper_context(cfg, day, key)
-        chat = conversation(cfg, day, key)
-        message = next((m for m in chat["messages"] if m["id"] == message_id and m["role"] == "assistant"), None)
-        if not message:
-            raise PipelineError("Choose a saved Codex reply to add to the analysis.")
-        old = path.read_text()
-        if old.count(START) != 1 or old.count(END) != 1 or old.index(START) > old.index(END):
-            raise PipelineError("The generated section is malformed; the note was left untouched.")
-        marker = discussion_marker(message["id"])
-        if marker not in old:
-            addition = ("\n\n" + marker + "\n## Codex discussion addition\n\n"
-                        "> Selected from the paper discussion; this does not change the paper’s scores.\n\n"
-                        + safe_text(message["text"]).strip() + "\n")
-            if path.read_text() != old:
-                raise PipelineError("The note changed while saving. Please retry.")
-            atomic_write(path, old.rstrip() + addition)
-        return {"added": True, "message_id": message["id"]}
+    return enqueue_analysis(cfg, day, key, mode="add", message_id=message_id)
+
+
+def selected_exchange(chat, message_id):
+    index = next((i for i, m in enumerate(chat["messages"])
+                  if m["id"] == message_id and m["role"] == "assistant"), None)
+    if index is None:
+        raise PipelineError("Choose a saved Codex reply to add to the analysis.")
+    question = next((m["text"] for m in reversed(chat["messages"][:index]) if m["role"] == "user"), None)
+    if question is None:
+        raise PipelineError("This reply has no saved question to summarize. Ask it again in the discussion first.")
+    history = [{"role": m["role"], "text": m["text"][:12000]}
+               for m in chat["messages"][max(0, index - 11):index + 1]]
+    return question, chat["messages"][index]["text"], history
+
+
+def append_discussion_paragraph(path, message_id, paragraph):
+    # Read again after the model call so edits made in Obsidian during generation survive.
+    old = path.read_text()
+    if old.count(START) != 1 or old.count(END) != 1 or old.index(START) > old.index(END):
+        raise PipelineError("The generated section is malformed; the note was left untouched.")
+    marker = discussion_marker(message_id)
+    if marker not in old:
+        addition = ("\n\n" + marker + "\n## Discussion takeaway\n\n"
+                    + safe_text(paragraph).strip() + "\n")
+        if path.read_text() != old:
+            raise PipelineError("The note changed while saving. Please retry.")
+        atomic_write(path, old.rstrip() + addition)
 
 
 def analysis_action(record, chat):
@@ -106,7 +148,7 @@ def analysis_action(record, chat):
 
 def worker_available(cfg):
     heartbeat = load_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {})
-    return heartbeat.get("version") == 2 and time.time() - heartbeat.get("time", 0) < 20
+    return heartbeat.get("version") == WORKER_VERSION and time.time() - heartbeat.get("time", 0) < 20
 
 
 def codex_executable(cfg):
@@ -126,7 +168,7 @@ def analysis_job(cfg):
 
 
 def validate_request(mode, prompt):
-    if mode not in ("discuss", "analyze"):
+    if mode not in ("discuss", "analyze", "add"):
         raise PipelineError("Choose discussion or paper analysis.")
     if not isinstance(prompt, str) or len(prompt) > 4000:
         raise PipelineError("Use a prompt of at most 4,000 characters.")
@@ -134,27 +176,40 @@ def validate_request(mode, prompt):
         raise PipelineError("Write a question or a discussion prompt first.")
 
 
-def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze"):
+def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=None):
     validate_request(mode, prompt)
     with run_lock(cfg["data_dir"]):
-        paper_context(cfg, day, key)
+        _, note = paper_context(cfg, day, key)
+        chat = conversation(cfg, day, key)
+        if mode == "add":
+            selected_exchange(chat, message_id)
+            old = note.read_text()
+            if old.count(START) != 1 or old.count(END) != 1 or old.index(START) > old.index(END):
+                raise PipelineError("The generated section is malformed; the note was left untouched.")
+            if discussion_marker(message_id) in old:
+                return {"added": True, "message_id": message_id}
         if not worker_available(cfg):
             raise PipelineError("Start Analysis Worker.command on your Mac, then retry this analysis.")
         job = analysis_job(cfg)
         if job["status"] == "running":
+            if (mode == "add" and job.get("mode") == "add" and job.get("key") == key
+                    and job.get("day") == day and chat.get("addition", {}).get("message_id") == message_id):
+                return job
             raise PipelineError("A paper analysis is already active. Wait for it to finish.")
-        chat = conversation(cfg, day, key)
         request_id = uuid4().hex
         if mode == "discuss":
             chat["messages"].append({"id": uuid4().hex, "role": "user", "text": prompt.strip(),
                                      "time": datetime.now(timezone.utc).isoformat()})
+        elif mode == "add":
+            chat["addition"] = {"status": "queued", "message_id": message_id, "day": day}
         else:
             chat["analysis"] = {"status": "queued"}
         chat.update(status="queued", day=day, request_id=request_id, mode=mode)
         chat.pop("error", None)
         save_json(chat_path(cfg, key), chat)
         job = {"status": "running", "day": day, "key": key, "request_id": request_id, "mode": mode,
-               "message": "Codex is answering your question…" if mode == "discuss" else "Codex is analyzing the selected paper…"}
+               "message": {"discuss": "Codex is answering your question…", "add": "Preparing a short discussion takeaway…",
+                           "analyze": "Codex is analyzing the selected paper…"}[mode]}
         save_json(cfg["data_dir"] / "paper-analysis-job.json", job)
         return job
 
@@ -197,27 +252,43 @@ def publish_analysis(cfg, state, key):
 
 
 def run_requested_analysis(cfg, key, agent=None):
-    """Claim under the pipeline lock; never analyze any other paper."""
     with run_lock(cfg["data_dir"]):
-        path = chat_path(cfg, key)
-        chat = load_json(path, {})
-        if chat.get("status") != "queued":
-            return
-        chat["status"] = "running"
-        mode = chat.get("mode", "analyze")
-        if mode == "analyze":
-            chat["analysis"] = {"status": "running"}
-        save_json(path, chat)
-        created_visuals = []
-        published = False
-        try:
-            state, _ = paper_context(cfg, chat["day"], key)
-            record = state["papers"][key]
-            folder = paper_folder(cfg, key)
+        return _run_requested_analysis(cfg, key, agent)
+
+
+def _run_requested_analysis(cfg, key, agent=None):
+    path = chat_path(cfg, key)
+    chat = load_json(path, {})
+    if chat.get("status") != "queued":
+        return
+    chat["status"] = "running"
+    mode = chat.get("mode", "analyze")
+    if mode == "analyze":
+        chat["analysis"] = {"status": "running"}
+    elif mode == "add":
+        chat["addition"]["status"] = "running"
+    save_json(path, chat)
+    created_visuals = []
+    published = False
+    try:
+        state, note = paper_context(cfg, chat["day"], key)
+        record = state["papers"][key]
+        folder = paper_folder(cfg, key)
+        agent = agent or CodexAgent(cfg)
+        if mode == "add":
+            message_id = chat["addition"]["message_id"]
+            if discussion_marker(message_id) not in note.read_text():
+                question, answer, history = selected_exchange(chat, message_id)
+                paragraph = summarize_discussion(agent, record["paper"]["title"], question,
+                                                 answer, history, cfg["language"])
+                _, note = paper_context(cfg, chat["day"], key)
+                append_discussion_paragraph(note, message_id, paragraph)
+                chat["addition"]["paragraph"] = paragraph
+            chat["addition"]["status"] = "complete"
+        else:
             local = saved_pdf(cfg, key)
             pdf = local.read_bytes() if local else fetch_pdf(record["paper"]["pdf_url"], None, cfg)
             pages = extract(pdf, folder / "pages", cfg["max_pdf_pages"])
-            agent = agent or CodexAgent(cfg)
             if mode == "discuss":
                 reply = discuss_paper(agent, record["paper"], pages, thesis_context(cfg), cfg["language"], chat["messages"])
                 chat["messages"].append({"id": uuid4().hex, "role": "assistant", "text": reply,
@@ -240,20 +311,23 @@ def run_requested_analysis(cfg, key, agent=None):
                 publish_analysis(cfg, state, key)
                 published = True
                 chat["analysis"] = {"status": "complete"}
-            chat["status"] = "complete"
-        except Exception as error:
-            chat["status"] = "incomplete"
-            chat["error"] = str(error) if isinstance(error, PipelineError) else "Paper analysis failed. Check local file access and retry."
-            if mode == "analyze":
-                chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
-            if not published:
-                for target in created_visuals:
-                    target.unlink(missing_ok=True)
-        save_json(path, chat)
-        save_json(cfg["data_dir"] / "paper-analysis-job.json",
-                  {"status": chat["status"], "day": chat["day"], "key": key, "mode": mode,
-                   "message": chat.get("error", "Reply saved. The digest and scores are unchanged." if mode == "discuss"
-                                       else "Paper analysis finished. The digest and scores have been updated.")})
+        chat["status"] = "complete"
+    except Exception as error:
+        chat["status"] = "incomplete"
+        chat["error"] = str(error) if isinstance(error, PipelineError) else "Paper analysis failed. Check local file access and retry."
+        if mode == "analyze":
+            chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
+        elif mode == "add":
+            chat["addition"].update(status="incomplete", error=chat["error"])
+        if not published:
+            for target in created_visuals:
+                target.unlink(missing_ok=True)
+    save_json(path, chat)
+    save_json(cfg["data_dir"] / "paper-analysis-job.json",
+              {"status": chat["status"], "day": chat["day"], "key": key, "mode": mode,
+               "message": chat.get("error", {"discuss": "Reply saved. The digest and scores are unchanged.",
+                                             "add": "Discussion takeaway added to the paper note.",
+                                             "analyze": "Paper analysis finished. The digest and scores have been updated."}[mode])})
 
 
 def analysis_worker(cfg):
@@ -268,25 +342,39 @@ def analysis_worker(cfg):
 
         def heartbeat():
             while not stopped.is_set():
-                save_json(worker_dir / "heartbeat.json", {"time": time.time(), "version": 2})
+                save_json(worker_dir / "heartbeat.json", {"time": time.time(), "version": WORKER_VERSION})
                 stopped.wait(5)
 
-        # A previous worker may have exited during a reading. Preserve the prompt and allow retry.
-        with run_lock(cfg["data_dir"]):
-            for path in (cfg["data_dir"] / "papers").glob("*/analysis-chat.json"):
-                chat = load_json(path)
-                if chat.get("status") == "running":
-                    chat.update(status="incomplete", error="The previous analysis was interrupted. Please retry.")
-                    if chat.get("mode", "analyze") == "analyze":
-                        chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
-                    save_json(path, chat)
-                    save_json(cfg["data_dir"] / "paper-analysis-job.json",
-                              {"status": "incomplete", "message": chat["error"]})
+        def recover_interrupted():
+            # A previous worker may have exited during a reading. Preserve the prompt and allow retry.
+            with run_lock(cfg["data_dir"]):
+                for path in (cfg["data_dir"] / "papers").glob("*/analysis-chat.json"):
+                    chat = load_json(path)
+                    if chat.get("status") == "running":
+                        chat.update(status="incomplete", error="The previous analysis was interrupted. Please retry.")
+                        if chat.get("mode", "analyze") == "analyze":
+                            chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
+                        elif chat.get("mode") == "add":
+                            chat["addition"].update(status="incomplete", error=chat["error"])
+                        save_json(path, chat)
+                        save_json(cfg["data_dir"] / "paper-analysis-job.json",
+                                  {"status": "incomplete", "message": chat["error"]})
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
         print("Paper analysis worker ready. Keep this window open while using the reader.", flush=True)
+        recovery_pending = True
         try:
             while True:
+                if recovery_pending:
+                    try:
+                        recover_interrupted()
+                    except PipelineError as error:
+                        if str(error) != "Another pipeline run is already active.":
+                            raise
+                        # Stay discoverable while the daily reader owns the data lock.
+                        time.sleep(2)
+                        continue
+                    recovery_pending = False
                 for path in (cfg["data_dir"] / "papers").glob("*/analysis-chat.json"):
                     if load_json(path, {}).get("status") == "queued":
                         try:

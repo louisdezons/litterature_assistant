@@ -304,17 +304,27 @@ class ReviewServer(ThreadingHTTPServer):
         with self.job_lock:
             if self.current_job()["status"] == "running":
                 raise PipelineError("An analysis is already active. Wait for it to finish.")
-            if not worker_available(self.cfg) and codex_executable(self.cfg):
-                if not self.worker_process or self.worker_process.poll() is not None:
-                    self.worker_process = subprocess.Popen(
-                        [sys.executable, "-m", "litterature_assistant.cli", "--config",
-                         str(self.cfg["config_path"]), "analysis-worker"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                for _ in range(30):
-                    if worker_available(self.cfg):
-                        break
-                    time.sleep(.1)
+            self.ensure_worker()
             return enqueue_analysis(self.cfg, day, key, prompt, mode=mode)
+
+    def ensure_worker(self):
+        if not worker_available(self.cfg) and codex_executable(self.cfg):
+            if not self.worker_process or self.worker_process.poll() is not None:
+                self.worker_process = subprocess.Popen(
+                    [sys.executable, "-m", "litterature_assistant.cli", "--config",
+                     str(self.cfg["config_path"]), "analysis-worker"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(30):
+                if worker_available(self.cfg):
+                    break
+                time.sleep(.1)
+
+    def add_discussion(self, day, key, message_id):
+        with self.job_lock:
+            if self.job["status"] == "running":
+                raise PipelineError("An analysis is already active. Wait for it to finish.")
+            self.ensure_worker()
+            return add_to_analysis(self.cfg, day, key, message_id)
 
     def _finish_job(self, process, day):
         process.communicate()
@@ -480,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/paper/discuss":
                 result = self.server.analyze_paper(data["day"], data["key"], data.get("prompt", ""), mode="discuss")
             elif self.path == "/api/paper/add-to-analysis":
-                result = add_to_analysis(cfg, data["day"], data["key"], data["message_id"])
+                result = self.server.add_discussion(data["day"], data["key"], data["message_id"])
             else:
                 self.respond(404, {"error": "Unknown action."})
                 return

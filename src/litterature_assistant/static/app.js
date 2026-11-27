@@ -291,7 +291,7 @@ function decorateContent(){
   }
   syncStars();
 }
-function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
+function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='add'?'Preparing a short discussion takeaway…':j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
 function drawDays(){
   const hadTabFocus=document.activeElement?.getAttribute('role')==='tab';
   const cleanup=$('remove-empty-days');
@@ -415,7 +415,7 @@ function drawPaperWorkspace(chat){
   $('restart-paper-analysis').title='Read this paper from scratch, rewrite the generated digest, and reassess relevance, exploration, and evidence quality. Your personal notes and saved discussion additions are preserved.';
   const analysis=chat.analysis||{};
   $('paper-analysis-status').textContent=analysis.error||(['queued','running'].includes(analysis.status)?'Codex is rebuilding the digest and reassessing its scores. The previous result stays visible until the replacement succeeds.':analysis.status==='complete'?'Digest and scores updated.':$('restart-paper-analysis').title);
-  const renderKey=JSON.stringify([day,selected,chat.messages]);
+  const renderKey=JSON.stringify([day,selected,chat.messages,chat.mode,chat.status,chat.addition]);
   if(renderKey!==paperChatRender){
     const log=$('paper-chat-messages');log.replaceChildren();
     for(const m of chat.messages){
@@ -423,11 +423,13 @@ function drawPaperWorkspace(chat){
       entry.append(el('span',m.role==='user'?'YOU':'CODEX','eyebrow'));
       const body=el('div',undefined,'markdown');body.innerHTML=m.html;renderMath(body);entry.append(body);
       if(m.role==='assistant'){
-        const add=el('button',m.added?'Added to this note':'Add to analysis','outline add-analysis');
+        const adding=chat.mode==='add'&&chat.addition?.message_id===m.id&&chat.addition?.day===day&&['queued','running'].includes(chat.status);
+        const add=el('button',m.added?'Added to this note':adding?'Summarizing…':'Add to analysis','outline add-analysis');
+        add.title='Save a short paragraph combining your question’s context with this reply’s conclusion.';
         add.dataset.added=String(m.added);const d=day,key=selected;
         add.onclick=async()=>{
           busy=true;drawPaperWorkspace(paperChatData);
-          try{await api('/api/paper/add-to-analysis',{day:d,key,message_id:m.id});notice('Reply added to this paper’s Markdown note. Scores are unchanged.');}
+          try{const result=await api('/api/paper/add-to-analysis',{day:d,key,message_id:m.id});if(!result.added)displayJob(result);notice(result.added?'This exchange is already saved in the note.':'Preparing a short paragraph from your question and this reply…');}
           catch(e){notice(e.message,true);}finally{busy=false;await load();}
         };
         entry.append(add);
@@ -437,7 +439,7 @@ function drawPaperWorkspace(chat){
     paperChatRender=renderKey;log.scrollTop=log.scrollHeight;
   }
   for(const button of $('paper-chat-messages').querySelectorAll('.add-analysis'))button.disabled=button.dataset.added==='true'||busy||job.status==='running';
-  $('paper-chat-status').textContent=chat.mode==='discuss'?(chat.error||(['queued','running'].includes(chat.status)?'Codex is answering your question. You can leave and return to the saved conversation.':'Conversation saved. The digest and scores are unchanged.')):'Prompts and replies are saved with this paper.';
+  $('paper-chat-status').textContent=chat.mode==='add'?(chat.error||(['queued','running'].includes(chat.status)?'Condensing the question and answer into a short paragraph…':chat.status==='complete'?'Discussion takeaway saved. The original conversation is unchanged.':'The discussion takeaway is ready to retry.')):chat.mode==='discuss'?(chat.error||(['queued','running'].includes(chat.status)?'Codex is answering your question. You can leave and return to the saved conversation.':'Conversation saved. The digest and scores are unchanged.')):'Prompts and replies are saved with this paper.';
 }
 $('paper-prompt').oninput=savePaperDraft;
 $('open-paper-chat').onclick=()=>{openPaperChats.add(selected);drawPaperWorkspace(paperChatData);$('paper-prompt').focus();};

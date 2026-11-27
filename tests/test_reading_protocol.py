@@ -28,7 +28,7 @@ def test_protocol_reloads_edits_and_preserves_math_and_source_placeholders(tmp_p
     cfg = {"root": tmp_path}
     before = load_protocol(cfg)
     math = r"Explain $\frac{x_{t+1}}{y}$ and $$a^{2}+b^{2}=c^{2}$$."
-    path.write_text(path.read_text().replace("Use 900-1400 words", math + "\nUse 900-1400 words"))
+    path.write_text(path.read_text().replace("## Deep analysis\n", "## Deep analysis\n\n" + math + "\n"))
     after = load_protocol(cfg)
     assert after.fingerprint != before.fingerprint
     assert math in after.render("Deep analysis")

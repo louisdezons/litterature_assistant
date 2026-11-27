@@ -377,3 +377,20 @@ def discuss_paper(agent, paper, pages, thesis, language, messages):
     if not answer["reply"].strip():
         raise PipelineError("Codex returned an empty reply. Please retry your question.")
     return answer["reply"]
+
+
+def summarize_discussion(agent, title, question, answer, history, language):
+    """Condense an existing exchange without claiming a new source verification."""
+    protocol = load_protocol(agent.cfg)
+    prompt = protocol.render("Discussion addition", title=title, language=language,
+                             question=question, answer=answer,
+                             conversation=json.dumps(history, ensure_ascii=False))
+    schema = obj({"paragraph": STRING})
+    result = agent.ask(prompt, schema)
+    validate(result, schema)
+    paragraph = result["paragraph"].strip()
+    if (not paragraph or len(paragraph.split()) > 120 or re.search(r"\n\s*\n", paragraph)
+            or re.search(r"(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>)", paragraph)):
+        raise PipelineError("The discussion summary was not one short paragraph. Please retry; the note is unchanged.")
+    return " ".join(paragraph.split())
+

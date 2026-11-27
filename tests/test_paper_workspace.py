@@ -9,7 +9,7 @@ import pytest
 from litterature_assistant.core import END, START, PipelineError, load_json, run_lock, save_json, update_note
 from litterature_assistant.notes import daily_notes
 from litterature_assistant.paper_workspace import (add_to_analysis, analysis_job, chat_path, conversation,
-    enqueue_analysis, prepare_personal_analysis, run_requested_analysis)
+    enqueue_analysis, prepare_personal_analysis, run_requested_analysis, WORKER_VERSION)
 from litterature_assistant.review import decide
 from litterature_assistant.web import ReviewServer, paper_data
 from test_pipeline import cfg, FakeAgent
@@ -20,7 +20,7 @@ DAY = "2026-10-02"
 
 
 def worker_ready(cfg):
-    save_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {"time": time.time(), "version": 2})
+    save_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {"time": time.time(), "version": WORKER_VERSION})
 
 
 class ChatAgent(FakeAgent):
@@ -30,6 +30,9 @@ class ChatAgent(FakeAgent):
 
     def ask(self, prompt, schema, images=None):
         self.prompts.append(prompt)
+        if "paragraph" in schema["properties"]:
+            self.calls += 1
+            return {"paragraph": "Regarding the method's assumptions, the discussion identifies $x > 0$ as a required condition [p. 1]; applicability outside that condition remains unestablished."}
         if "reply" in schema["properties"]:
             self.calls += 1
             return {"reply": "The assumptions require $x > 0$ [p. 1]."}
@@ -49,13 +52,42 @@ def test_prepare_existing_note_once_and_preserve_all_content(cfg):
     assert prepared.startswith("---\ntags: [research]\n---\n## My analysis")
     assert prepared.index("## My analysis") < prepared.index(START)
     assert parse_qs(urlparse(result["url"]).query)["path"] == [str(path)]
+    assert "## My analysis\n\n\nExisting introduction." in prepared
+    assert "### Interpretation" not in prepared
+    assert "<!-- Your own" not in prepared
     assert result["url"].startswith("obsidian://open?")
+    assert "A%20terrain%20paper.md" in result["url"]
     prepare_personal_analysis(cfg, DAY, key)
     assert path.read_text() == prepared
     update_note(path, "A revised generated description.")
     assert "Existing introduction." in path.read_text()
     assert "My own equation $x^2$." in path.read_text()
     assert path.read_text().count("## My analysis") == 1
+
+
+@pytest.mark.parametrize("personal", ["", "My hypothesis $y=x^2$.\n\n"])
+def test_prepare_cleans_legacy_template_and_preserves_personal_writing(cfg, personal):
+    _, key = seed(cfg)
+    path = cfg["vault_dir"] / DAY / "A terrain paper.md"
+    generated = path.read_text()
+    path.write_text("## My analysis\n\n"
+                    "<!-- Your own interpretation, questions, and research connections. "
+                    "This section is preserved when the AI analysis is refreshed. -->\n\n"
+                    "### Interpretation\n\n" + personal +
+                    "\n### Questions\n\n\n### Research connections\n\n\n---\n\n" + generated)
+    prepare_personal_analysis(cfg, DAY, key)
+    prepared = path.read_text()
+    assert prepared.endswith(generated)
+    assert "<!-- Your own" not in prepared
+    assert "### Questions" not in prepared
+    assert "### Research connections" not in prepared
+    if personal:
+        assert personal in prepared
+        assert "### Interpretation" in prepared
+    else:
+        assert prepared == "## My analysis\n\n\n" + generated
+    prepare_personal_analysis(cfg, DAY, key)
+    assert path.read_text() == prepared
 
 
 def test_prepare_refuses_malformed_or_linked_note(cfg, tmp_path):
@@ -84,7 +116,7 @@ def test_targeted_fresh_reading_preserves_notes_and_other_paper(cfg):
     untouched = copy.deepcopy(state["papers"][other])
     prepare_personal_analysis(cfg, DAY, key)
     note = cfg["vault_dir"] / DAY / "A terrain paper.md"
-    note.write_text(note.read_text().replace("### Interpretation", "My hypothesis $y=x^2$.\n\n### Interpretation"))
+    note.write_text(note.read_text().replace("## My analysis\n", "## My analysis\n\nMy hypothesis $y=x^2$.\n"))
     worker_ready(cfg)
     first = enqueue_analysis(cfg, DAY, key, "Explain the assumptions")
     agent = ChatAgent(cfg)
@@ -276,10 +308,20 @@ def test_add_reply_is_explicit_idempotent_and_survives_restart(cfg):
     with pytest.raises(PipelineError):
         add_to_analysis(cfg, DAY, key, "unknown")
     message = chat["messages"][-1]
-    add_to_analysis(cfg, DAY, key, message["id"])
+    job = add_to_analysis(cfg, DAY, key, message["id"])
+    assert job["mode"] == "add"
+    assert add_to_analysis(cfg, DAY, key, message["id"])["request_id"] == job["request_id"]
+    summary_agent = ChatAgent(cfg)
+    run_requested_analysis(cfg, key, summary_agent)
+    assert summary_agent.calls == 1
+    assert "Explain the assumptions" in summary_agent.prompts[0]
+    assert message["text"] in summary_agent.prompts[0]
+    paragraph = conversation(cfg, DAY, key)["addition"]["paragraph"]
     note = cfg["vault_dir"] / DAY / "A terrain paper.md"
     once = note.read_text()
-    assert once.index(message["text"]) > once.index(END)
+    assert once.index(paragraph) > once.index(END)
+    assert message["text"] not in once
+    assert conversation(cfg, DAY, key)["messages"] == chat["messages"]
     add_to_analysis(cfg, DAY, key, message["id"])
     assert note.read_text() == once
     assert first_note.read_bytes() == first_before  # Add to the note open in the reader.
@@ -289,8 +331,8 @@ def test_add_reply_is_explicit_idempotent_and_survives_restart(cfg):
     assert paper_data(cfg, "2026-10-01", key)["chat"]["messages"][-1]["added"] is False
     enqueue_analysis(cfg, DAY, key)
     run_requested_analysis(cfg, key, ChatAgent(cfg))
-    assert message["text"] in note.read_text()
-    assert note.read_text().count("## Codex discussion addition") == 1
+    assert paragraph in note.read_text()
+    assert note.read_text().count("## Discussion takeaway") == 1
 
 
 def test_restart_recomputes_all_scores_without_chat_steering(cfg):
@@ -377,8 +419,121 @@ def test_add_endpoint_requires_token_and_only_accepts_assistant_replies(cfg):
                 assert client.post("/api/paper/add-to-analysis", json=body, headers=headers).status_code == 200
                 body["message_id"] = chat["messages"][0]["id"]
                 assert client.post("/api/paper/add-to-analysis", json=body, headers=headers).status_code == 409
+                run_requested_analysis(cfg, key, ChatAgent(cfg))
                 response = client.post("/api/paper/analyze", json={"day": DAY, "key": key}, headers=headers)
                 assert response.status_code == 200 and response.json()["mode"] == "analyze"
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_addition_uses_selected_exchange_without_pdf_and_preserves_concurrent_edits(cfg, monkeypatch):
+    import litterature_assistant.paper_workspace as workspace
+    _, key = seed(cfg)
+    worker_ready(cfg)
+    enqueue_analysis(cfg, DAY, key, "Explain the assumptions", mode="discuss")
+    run_requested_analysis(cfg, key, ChatAgent(cfg))
+    first = conversation(cfg, DAY, key)["messages"][-1]
+    enqueue_analysis(cfg, DAY, key, "A later unrelated question", mode="discuss")
+    run_requested_analysis(cfg, key, ChatAgent(cfg))
+    note = cfg["vault_dir"] / DAY / "A terrain paper.md"
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("A discussion takeaway must not download or reread the PDF")
+
+    monkeypatch.setattr(workspace, "fetch_pdf", unexpected)
+    monkeypatch.setattr(workspace, "extract", unexpected)
+
+    class EditingAgent(ChatAgent):
+        def ask(self, prompt, schema, images=None):
+            assert "Explain the assumptions" in prompt
+            assert "A later unrelated question" not in prompt
+            note.write_text(note.read_text() + "\nMy concurrent Obsidian edit.\n")
+            return super().ask(prompt, schema, images)
+
+    add_to_analysis(cfg, DAY, key, first["id"])
+    run_requested_analysis(cfg, key, EditingAgent(cfg))
+    assert conversation(cfg, DAY, key)["addition"]["status"] == "complete"
+    assert "My concurrent Obsidian edit." in note.read_text()
+    assert "## Discussion takeaway" in note.read_text()
+
+
+@pytest.mark.parametrize("paragraph", ["", "word " * 121, "One paragraph.\n\nA second paragraph.", "# A heading"])
+def test_invalid_addition_leaves_note_unchanged_and_can_be_retried(cfg, paragraph):
+    _, key = seed(cfg)
+    worker_ready(cfg)
+    enqueue_analysis(cfg, DAY, key, "Explain the assumptions", mode="discuss")
+    run_requested_analysis(cfg, key, ChatAgent(cfg))
+    message = conversation(cfg, DAY, key)["messages"][-1]
+    note = cfg["vault_dir"] / DAY / "A terrain paper.md"
+    before = note.read_bytes()
+
+    class InvalidAgent(ChatAgent):
+        def ask(self, *args, **kwargs):
+            return {"paragraph": paragraph}
+
+    add_to_analysis(cfg, DAY, key, message["id"])
+    run_requested_analysis(cfg, key, InvalidAgent(cfg))
+    chat = conversation(cfg, DAY, key)
+    assert chat["status"] == chat["addition"]["status"] == "incomplete"
+    assert note.read_bytes() == before
+    add_to_analysis(cfg, DAY, key, message["id"])
+    run_requested_analysis(cfg, key, ChatAgent(cfg))
+    assert conversation(cfg, DAY, key)["addition"]["status"] == "complete"
+
+
+def test_addition_rejects_orphan_reply_and_old_worker(cfg):
+    from litterature_assistant.core import save_json
+    _, key = seed(cfg)
+    worker_ready(cfg)
+    enqueue_analysis(cfg, DAY, key, "Explain the assumptions", mode="discuss")
+    run_requested_analysis(cfg, key, ChatAgent(cfg))
+    chat = conversation(cfg, DAY, key)
+    message = chat["messages"][-1]
+    save_json(cfg["data_dir"] / "analysis-worker/heartbeat.json", {"time": time.time(), "version": 2})
+    with pytest.raises(PipelineError, match="Analysis Worker"):
+        add_to_analysis(cfg, DAY, key, message["id"])
+    worker_ready(cfg)
+    chat["messages"] = [message]
+    save_json(chat_path(cfg, key), chat)
+    with pytest.raises(PipelineError, match="no saved question"):
+        add_to_analysis(cfg, DAY, key, message["id"])
+
+
+def test_worker_stays_available_during_daily_run_and_recovers_afterward(cfg, monkeypatch):
+    import litterature_assistant.paper_workspace as workspace
+    _, key = seed(cfg)
+    worker_ready(cfg)
+    enqueue_analysis(cfg, DAY, key, "Interrupted prompt")
+    chat = conversation(cfg, DAY, key)
+    chat["status"] = "running"
+    save_json(chat_path(cfg, key), chat)
+    (cfg["data_dir"] / "analysis-worker" / "heartbeat.json").unlink()
+    monkeypatch.setattr(workspace, "codex_executable", lambda cfg: "/fake/codex")
+    daily_lock = run_lock(cfg["data_dir"])
+    daily_lock.__enter__()
+    locked = True
+
+    def release_then_stop(_):
+        nonlocal locked
+        if locked:
+            deadline = time.monotonic() + 2
+            while not workspace.worker_available(cfg) and time.monotonic() < deadline:
+                threading.Event().wait(.01)
+            assert workspace.worker_available(cfg)
+            assert conversation(cfg, DAY, key)["status"] == "running"
+            daily_lock.__exit__(None, None, None)
+            locked = False
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(workspace.time, "sleep", release_then_stop)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            workspace.analysis_worker(cfg)
+    finally:
+        if locked:
+            daily_lock.__exit__(None, None, None)
+    assert conversation(cfg, DAY, key)["status"] == "incomplete"
+    assert "interrupted" in conversation(cfg, DAY, key)["error"]
+    assert not workspace.worker_available(cfg)

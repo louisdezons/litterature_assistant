@@ -23,8 +23,10 @@ SECTION_FIELDS = {
                         "paper", "thesis", "page_count", "evidence", "visuals"},
     "Discussion evidence": {"title", "conversation", "language", "page_numbers", "source_text"},
     "Discussion reply": {"language", "paper", "thesis", "conversation", "page_count", "evidence"},
+    "Discussion addition": {"title", "language", "question", "answer", "conversation"},
     "Structured output": {"schema"},
 }
+OPTIONAL_SECTIONS = {"Discussion addition"}
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,8 @@ class ReadingProtocol:
     def render(self, section: str, **values) -> str:
         # One substitution pass preserves braces, dollars and placeholder-like text
         # in papers, thesis context, conversation history and inserted guidance.
+        if section not in self.sections:
+            raise PipelineError(f"Add the '{section}' section from the shipped reading-protocol.md to your protocol before using this action.")
         return PLACEHOLDER.sub(lambda match: str(values[match[1]]), self.sections[section])
 
 
@@ -57,11 +61,13 @@ def load_protocol(cfg: dict) -> ReadingProtocol:
         if title in sections:
             raise PipelineError(f"Duplicate reading protocol section: {title}.")
         sections[title] = body.strip()
-    if set(sections) != set(SECTION_FIELDS):
-        missing = sorted(set(SECTION_FIELDS) - set(sections))
-        unknown = sorted(set(sections) - set(SECTION_FIELDS))
+    missing = sorted(set(SECTION_FIELDS) - OPTIONAL_SECTIONS - set(sections))
+    unknown = sorted(set(sections) - set(SECTION_FIELDS))
+    if missing or unknown:
         raise PipelineError(f"Invalid reading protocol sections; missing: {missing}; unknown: {unknown}.")
     for title, fields in SECTION_FIELDS.items():
+        if title not in sections:
+            continue
         if not sections[title]:
             raise PipelineError(f"Reading protocol section is empty: {title}.")
         if set(PLACEHOLDER.findall(sections[title])) != fields:

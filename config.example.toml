@@ -1,6 +1,10 @@
 # Relative paths resolve against this file, never the shell's working directory.
 # Replace with the absolute path to your notes folder.
 vault_dir = "/path/to/your/vault/Scholar inbox"
+# Optional: use the registered vault name or ID for Obsidian links, including from Docker.
+# Set both values. The root is the folder containing .obsidian, above Scholar inbox.
+# obsidian_vault = "vault"
+# obsidian_vault_root = "/path/to/your/vault"
 data_dir = "data"
 # PDFs are saved here only after choosing Save PDF + keep summary.
 library_dir = "data/library"
