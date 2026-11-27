@@ -10,7 +10,7 @@ source = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(source / 'src'))
 from litterature_assistant.core import load_config, run_lock
 
-target = Path('/path/to/litterature_assistant')
+target = Path(os.environ.get('SCHOLAR_PROJECT_DIR', str(Path.home() / 'litterature_assistant'))).expanduser()
 if source == target.resolve():
     print('Already running from the canonical repository; no copy is needed.')
     raise SystemExit(0)

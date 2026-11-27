@@ -1,11 +1,14 @@
-"""One-time installer with fixed destinations; refuses to overwrite a project."""
+"""One-time installer; configure destinations with SCHOLAR_PROJECT_DIR and SCHOLAR_VAULT_DIR."""
 from pathlib import Path
 import shutil
+import os
 import subprocess
 
 source = Path(__file__).resolve().parents[1]
-target = Path('/path/to/litterature_assistant')
-vault = Path('/path/to/your/vault/Scholar inbox')
+target = Path(os.environ.get('SCHOLAR_PROJECT_DIR', str(Path.home() / 'litterature_assistant'))).expanduser()
+if not os.environ.get('SCHOLAR_VAULT_DIR'):
+    raise SystemExit('Set SCHOLAR_VAULT_DIR to your existing notes folder before installing.')
+vault = Path(os.environ['SCHOLAR_VAULT_DIR']).expanduser()
 if target.exists():
     raise SystemExit('Destination already exists; refusing to overwrite it.')
 if not vault.is_dir():
@@ -14,7 +17,9 @@ shutil.copytree(source, target, ignore=shutil.ignore_patterns(
     '.venv', '__pycache__', '.pytest_cache', '.secrets', 'data', 'logs', '.git'))
 (target / 'config.toml').chmod(0o600)
 (target / 'run.sh').chmod(0o755)
-uv = '/path/to/uv'
+uv = shutil.which('uv')
+if not uv:
+    raise SystemExit('Install uv and make it available on PATH.')
 subprocess.run([uv, '--cache-dir', '/private/tmp/litterature-uv-cache', 'venv',
                 '--python', '/opt/homebrew/bin/python3', str(target / '.venv')], check=True)
 subprocess.run([uv, '--cache-dir', '/private/tmp/litterature-uv-cache', 'pip', 'install',

@@ -5,7 +5,7 @@ PDFs with your installed **Codex CLI or OpenCode CLI**, and write Markdown daily
 
 `/path/to/your/vault/Scholar inbox`
 
-The project lives at `/path/to/litterature_assistant`. Notes go into the
+The project lives at `~/litterature_assistant`. Notes go into the
 `Scholar inbox` subfolder of `~/nextcloud/vault`. Only Markdown is written into that folder.
 PDFs, page images, extracted figures, structured results and private session state stay
 inside this project. There is no separate model API integration or API key to configure.
@@ -310,7 +310,7 @@ executable = "/opt/homebrew/bin/codex"
 The intended schedule is 08:00 Europe/Paris, via a Codex task automation that runs:
 
 ```sh
-/path/to/litterature_assistant/run.sh run
+~/litterature_assistant/run.sh run
 ```
 
 The automation depends on this Mac and Codex being available. Missed days are collected
@@ -354,15 +354,17 @@ References: [Scholar Inbox CLI](https://pypi.org/project/scholarinboxcli/),
 ### Docker Desktop reader
 
 The repository-root `Dockerfile` builds `scholar-reader:local`. The accompanying
-`compose.yaml` connects it to the existing `/path/to/litterature_assistant`
-data/configuration and `/path/to/your/vault/Scholar inbox` notes.
+`compose.yaml` reads host paths from a private `.env` file. Copy `.env.example` to
+`.env`, then set `SCHOLAR_PROJECT_DIR` to this repository’s absolute path and
+`SCHOLAR_VAULT_DIR` to the exact absolute `vault_dir` in your private `config.toml`.
+The same paths are mounted inside Docker so existing reading caches remain valid.
 These folders stay on the Mac; credentials and reading data are excluded from the image.
 Review actions and favourites update those same local folders.
 
 From the canonical repository, build and start the reader:
 
 ```sh
-cd /path/to/litterature_assistant
+cd ~/litterature_assistant
 docker compose up -d --build
 ```
 

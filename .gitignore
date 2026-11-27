@@ -1,5 +1,6 @@
 # Local configuration, credentials, and research data
 /config.toml
+/AGENTS.local.md
 /thesis-context.md
 /.secrets/
 /data/

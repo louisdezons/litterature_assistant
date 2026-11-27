@@ -1,11 +1,10 @@
 # Project location
 
-The canonical repository is `/path/to/litterature_assistant`.
-Run development commands and Docker Compose from this repository. Do not build or
-run from the historical copy under `Documents/ChatGPT/scholar_inbox obs`.
-Application configuration, credentials, reading state and paper assets live here.
-Keep the existing Markdown notes connection to
-`/path/to/your/vault/Scholar inbox`.
+The canonical repository is the root of this checkout. Run development commands
+and Docker Compose here. Keep local configuration, credentials, reading state and
+paper assets here, and preserve the notes connection in private `config.toml`.
+If `AGENTS.local.md` exists, read it for machine-specific paths and instructions;
+it is private and must not be committed.
 
 # Summary formatting
 

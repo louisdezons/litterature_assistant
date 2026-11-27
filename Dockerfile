@@ -16,4 +16,4 @@ EXPOSE 8767
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/api/identity', timeout=3)"
 ENTRYPOINT ["litterature-assistant"]
-CMD ["--config", "/path/to/litterature_assistant/config.toml", "browse", "--host", "0.0.0.0", "--port", "8767", "--no-open"]
+CMD ["--config", "/workspace/config.toml", "browse", "--host", "0.0.0.0", "--port", "8767", "--no-open"]

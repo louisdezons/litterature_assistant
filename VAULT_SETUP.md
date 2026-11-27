@@ -1,8 +1,8 @@
 # Scholar Inbox reading assistant
 
-Project: `/path/to/litterature_assistant`
+Project: `~/litterature_assistant`
 
-Research focus: **multimodal navigation models for unstructured navigation**.
+Research focus: set your own topic and constraints in the private `thesis-context.md`.
 
 The assistant retrieves the first five papers in your existing personalized Scholar Inbox
 digest and reads the full PDFs through the configured reading agent (Codex CLI or OpenCode
@@ -12,11 +12,11 @@ sections intact. Source PDFs and images stay in the project folder.
 
 ## Authentication and daily reading
 
-Authentication has been verified using a Scholar Inbox email login link. Daily runs reuse
+Authenticate using a Scholar Inbox email login link. Daily runs reuse
 that saved session. If it expires:
 
 1. Open Terminal and run `~/litterature_assistant/run.sh login --magic-link`.
-2. Open a recent Scholar Inbox email in Proton Mail. Right-click the link to your
+2. Open a recent Scholar Inbox email in your email app. Right-click the link to your
    personalized digest/login and choose **Copy Link**. Use the original email link
    containing `sha_key`, not a paper URL or the browser's address after logging in.
 3. Paste the link at the hidden Terminal prompt and press Enter. Nothing is displayed

@@ -5,17 +5,18 @@ services:
     build: .
     container_name: scholar-reader
     init: true
+    command: ["--config", "${SCHOLAR_PROJECT_DIR:?Set SCHOLAR_PROJECT_DIR in .env}/config.toml", "browse", "--host", "0.0.0.0", "--port", "8767", "--no-open"]
     ports:
       - "127.0.0.1:8767:8767"
     volumes:
       # Preserve absolute paths stored in the existing reading caches.
       - type: bind
         source: .
-        target: /path/to/litterature_assistant
+        target: ${SCHOLAR_PROJECT_DIR:?Set SCHOLAR_PROJECT_DIR in .env}
         bind:
           create_host_path: false
       - type: bind
-        source: /path/to/your/vault/Scholar inbox
-        target: /path/to/your/vault/Scholar inbox
+        source: ${SCHOLAR_VAULT_DIR:?Set SCHOLAR_VAULT_DIR in .env}
+        target: ${SCHOLAR_VAULT_DIR:?Set SCHOLAR_VAULT_DIR in .env}
         bind:
           create_host_path: false
