@@ -6,7 +6,7 @@ PDFs with your installed **Codex CLI or OpenCode CLI**, and write Markdown daily
 `/path/to/your/vault/Scholar inbox`
 
 The project lives at `~/litterature_assistant`. Notes go into the
-`Scholar inbox` subfolder of `~/nextcloud/vault`. Only Markdown is written into that folder.
+`Scholar inbox` subfolder of the vault you configure in `config.toml`. Only Markdown is written into that folder.
 PDFs, page images, extracted figures, structured results and private session state stay
 inside this project. There is no separate model API integration or API key to configure.
 Both reading backends use your existing login and configured model; local CLI execution
@@ -15,7 +15,7 @@ does not imply that inference runs offline.
 ## Authentication: copy the login link from a Scholar Inbox email
 
 **Complete this once before the first reading run.** Use a login link from one of the
-Scholar Inbox emails received in Proton Mail. Merely opening Scholar Inbox in a browser
+Scholar Inbox emails received in your email app. Merely opening Scholar Inbox in a browser
 does not authenticate this command-line project.
 
 1. Open **Terminal** on your Mac (Spotlight → type `Terminal` → Enter).
@@ -25,7 +25,7 @@ does not authenticate this command-line project.
    ~/litterature_assistant/run.sh login --magic-link
    ```
 
-3. Open **Proton Mail**, then open a recent **Scholar Inbox email** containing your
+3. Open **your email app**, then open a recent **Scholar Inbox email** containing your
    personalized paper recommendations.
 4. Find the email's link/button that opens your personalized Scholar Inbox digest or
    signs you into Scholar Inbox. **Right-click it and choose Copy Link / Copy Link Address.**
@@ -50,12 +50,18 @@ does not authenticate this command-line project.
 
 **Keep the complete login link private:** it grants access to your account. Paste it only
 at the hidden Terminal prompt, never into chat, the README, research notes or a shell
-command. The project stores authenticated cookies under its git-ignored `.secrets/`
-folder; the pasted URL is not added to command arguments or shell history.
+command. The project stores authenticated cookies and the verified login link under its
+git-ignored `.secrets/` folder (directory mode 700, secret files mode 600). The link is
+stored in `.secrets/scholar-magic-link.json`; it is never added to command arguments,
+logs, notes, or shell history. Existing installations need to paste a link once after
+this upgrade because earlier versions saved only cookies.
 
 Daily runs reuse this saved session. You do **not** need to copy an email link every day.
-If the session expires and automatic renewal fails, repeat the same `login --magic-link`
-steps using a recent email, then rerun the pipeline. No daily Proton Mail access is needed.
+If cookies expire, the saved link renews the session automatically. Only an explicitly
+rejected link is marked expired and requires a fresh email link. Network/server errors
+remain retryable and do not invalidate it. A failed replacement leaves the previous
+saved link intact. After a successful `login --magic-link`, the Mac scheduler retries
+on its next minute check. No daily mailbox access is needed.
 
 ### Account configuration and password-login limitation
 
@@ -70,7 +76,7 @@ recommendation_count = 5
 ```
 
 A password is **not required for the email-link authentication method**. The config can
-also hold your Scholar Inbox password (not your Proton Mail password), with an optional
+also hold your Scholar Inbox password (not your email account password), with an optional
 `SCHOLAR_INBOX_PASSWORD` environment variable overriding the field. `config.toml` is
 excluded from Git and installed with mode 600 permissions.
 
@@ -97,9 +103,10 @@ normal setup method.** This project does not bypass browser verification.
    sandboxed, tool-free execution and a structured output schema.
    Figures, vector graphics, equations and scanned pages are visible to the agent.
 5. Assess thesis relevance and evidence quality separately from the full-page evidence.
-   Use these assessments to choose brief, standard or deep analysis, then synthesize
-   with page references and proportionate research suggestions. Preserve useful original
-   figure/equation crops and unverified LaTeX where legible.
+   Write a short critical reading decision connecting prior-work limitations, the problem,
+   contribution, method and decisive results. Evaluate experimental conditions, whether
+   figures support the claims, and reported reproducibility, with page references.
+   The protocol requests no figure/table/equation extraction or research suggestions.
 6. Create one `YYYY-MM-DD/` folder per daily digest. Write `Summary.md` and one
    `<Paper title>.md` directly inside it. Update them after each paper. Repeat runs replace
    only the sections between the assistant's HTML comment markers; your writing outside
@@ -146,14 +153,19 @@ limitations and whether the central claims are supported, not institutional pres
 
 | Relevance and evidence | Analysis depth | Narrative target |
 | --- | --- | --- |
-| High relevance, strong or mixed evidence | Deep: mechanisms, equations, ablations, transfer conditions and 2-3 experiments | 900-1400 words |
-| High relevance with weak/uncertain evidence, or medium relevance with strong/mixed evidence | Standard: core method, key evidence, caveats and at most one experiment | 450-750 words |
-| Low/unknown relevance, or medium relevance with weak/uncertain evidence | Brief: contribution, decisive caveat and why it has limited value | 120-250 words |
+| High relevance or exploration, strong or mixed evidence | Deep: problem, method, decisive results, experimental critique, reproducibility and reading verdict | 250-350 words |
+| High relevance/exploration with weak/uncertain evidence, or medium relevance/exploration with strong/mixed evidence | Standard: the same decision points, with only the most consequential evidence and caveats | 180-250 words |
+| Low/unknown relevance and exploration, or medium interest with weak/uncertain evidence | Brief: problem, method, key result/condition, evidence caveat, reproducibility and reading verdict | 100-160 words |
 
-These word targets exclude metadata and source visuals. The quality judgment is provisional,
-not independent validation. Every available paper still receives full-page reading; the
-amount of subsequent reasoning and written detail changes. Suggested research avenues are
-not mandatory when the connection is weak. Notes label both evidence quality and chosen depth.
+These budgets cover summary, analysis and thesis relevance; they exclude metadata, the
+short score rationales and the daily digest blurb. Each analysis gives a **Read / Skim / Skip**
+recommendation and distinguishes demonstrated results from overstated or unsupported claims.
+Reproducibility is assessed from reported resources and details, without independently
+running code or verifying release links. Missing reporting is not evidence of fabrication.
+Every available paper still receives full-page reading, including inspection of plots and
+tables, but the protocol returns empty visual lists and no research avenues. Existing notes
+and source crops remain available until a paper is reanalyzed. Notes retain the existing
+brief/standard/deep labels, now with these shorter targets.
 
 Paper filenames preserve titles, replacing filesystem-unsafe characters (for example `:`
 with ` - `). Very long titles are shortened to a safe filename length. Identical titles
@@ -290,7 +302,10 @@ executable = "/opt/homebrew/bin/codex"
 ```
 
 - **codex** calls `codex exec` with a read-only sandbox, no web search and a
-  schema-enforced JSON answer, using the CLI's own login and configured model.
+  schema-enforced JSON answer and uses the CLI's own login. Open **Codex settings**
+  at the top right of the Reading Room to select a model and its reasoning effort.
+  **Use Codex setting** inherits the CLI configuration. Saved choices apply when a new
+  Codex reading run or paper discussion starts, including scheduled Codex readings.
 - **opencode** calls your installed, authenticated OpenCode CLI (2.0.27+) through its
   local HTTP API: it creates a short-lived session pinned to this repository, using the
   no-tools reader agent defined in `.opencode/agents/reader.md` (all tool permissions
@@ -307,15 +322,43 @@ executable = "/opt/homebrew/bin/codex"
 
 ## Daily execution
 
-The intended schedule is 08:00 Europe/Paris, via a Codex task automation that runs:
+The daily pipeline is launched by the per-user macOS LaunchAgent
+`org.scholar-inbox.daily`, independently of Docker and the Codex desktop app.
+Install it from the canonical repository:
 
 ```sh
-~/litterature_assistant/run.sh run
+cd ~/litterature_assistant
+.venv/bin/python scripts/install_daily_scheduler.py
 ```
 
-The automation depends on this Mac and Codex being available. Missed days are collected
-when it next runs. Check the task's automation item for its actual activation state.
-Authentication must be completed before the first live digest can be produced.
+The agent checks on login, every minute, and after wake. `scheduled-run` uses an explicit
+Europe/Paris clock from `config.toml` to make weekday digests due at **08:00**, including
+daylight-saving changes. It catches up immediately after login/wake if the Mac was off
+or asleep at 08:00. After shutdown, you must log in to your macOS account; it cannot
+access your files before login. Before 08:00 or on weekends, it only catches up the
+latest overdue weekday. Normal pipeline lookback fills missed dates.
+
+Successful collection/processing passes are recorded so minute checks do not repeat
+the same day. A completed manual run also satisfies the schedule. Individual pending
+papers remain available for manual retry or the next day's run; their presence does
+not repeatedly rerun the entire daily digest. A busy processing lock is retried after
+one minute; collection/setup failures after 15 minutes. Confirmed authentication
+failures wait for changed credentials. A new verified link bypasses the retry delay.
+`caffeinate -i` prevents idle sleep while a scheduled run is working (closing the lid
+or shutting down can still interrupt it).
+
+Status is saved from launch through completion in `data/scheduler/status.json` and
+included in `./run.sh status`. Logs are in `logs/daily-scheduler.log` and
+`logs/daily-scheduler-error.log`. macOS notifications announce completion or changed
+failures; unchanged failures stay quiet. Notification display depends on macOS settings;
+the status file and logs remain available. The scheduler does not start the separate
+Docker reader or per-paper analysis worker.
+
+The former Codex automation **Daily Scholar Inbox reading** should be paused after
+installing the LaunchAgent to avoid competing launches. Inspect the agent with
+`launchctl print gui/$(id -u)/org.scholar-inbox.daily`. To unload it before reinstalling,
+use `launchctl bootout gui/$(id -u)/org.scholar-inbox.daily` when no reading is active.
+Remove `~/Library/LaunchAgents/org.scholar-inbox.daily.plist` as well to uninstall.
 
 ## Development and verification
 
@@ -370,17 +413,66 @@ docker compose up -d --build
 
 In Docker Desktop, open **Containers** and find **scholar-reader**.
 Bookmark **http://127.0.0.1:8767** (use this exact address for the origin checks).
-Click **Stop** when finished. Starting it again reuses the same data and port.
-The published port is accessible only from this Mac. No automatic restart is configured.
+The container starts automatically when Docker Desktop starts and restarts if it exits
+(`restart: always`). Clicking **Stop** keeps it stopped until you start it manually or
+restart Docker Desktop. Starting it again reuses the same data and port.
+The published port is accessible only from this Mac.
 
 This container supports browsing and review. Day-wide AI analysis still needs the Mac's
 authenticated reading-agent CLI (Codex or OpenCode); the configured macOS executable is
 unavailable inside the Linux container. Per-paper Codex chat uses a Mac worker: double-click
 **Analysis Worker.command** (or run `./run.sh analysis-worker`) and leave it running while
-using the Docker reader. It reads requests from the existing shared data directory;
+using the Docker reader. To keep the worker available without an open Terminal window,
+install its Mac background service once from this repository:
+
+```sh
+.venv/bin/python scripts/install_analysis_worker.py
+```
+
+The service starts immediately and at login, and restarts if it exits. Logs are in
+`logs/analysis-worker.log` and `logs/analysis-worker-error.log`. Running the installer
+again leaves an already loaded service alone, so it does not interrupt an analysis.
+To stop and uninstall the service:
+
+```sh
+launchctl bootout "gui/$(id -u)/org.scholar-inbox.analysis-worker"
+rm "$HOME/Library/LaunchAgents/org.scholar-inbox.analysis-worker.plist"
+```
+
+The worker reads requests from the existing shared data directory;
 no extra network port or credentials in Docker are needed. The native Mac reader starts
 its own worker on the first paper-chat request if no worker is already running.
 To rebuild after code changes, run `docker compose up -d --build` from this repository.
+
+#### Model catalog and weekly CLI upgrades
+
+The Mac worker runs `codex debug models` at startup and hourly. It shares the visible,
+image-capable models and their supported reasoning efforts with the Docker reader.
+Open **Codex settings** to see the latest list, CLI version, and catalog check time.
+The worker keeps the last successful catalog and retries after a failed check.
+Model changes appear the next time you open the menu after a refresh.
+
+This installation uses the Homebrew Codex cask on the Mac. To upgrade it once:
+
+```sh
+/opt/homebrew/bin/brew upgrade --cask codex
+```
+
+For weekly upgrades, install the included optional macOS LaunchAgent once from this
+repository. It runs Homebrew on Sundays at 07:00 local time while you are logged in.
+Launchd catches up after sleep. Future analysis calls use the upgraded executable.
+
+```sh
+mkdir -p "$HOME/Library/LaunchAgents"
+cp scripts/org.scholar-inbox.codex-update.plist "$HOME/Library/LaunchAgents/"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.scholar-inbox.codex-update.plist"
+```
+
+Check the schedule and last exit status with
+`launchctl print "gui/$(id -u)/org.scholar-inbox.codex-update"`. To disable it,
+run `launchctl bootout "gui/$(id -u)/org.scholar-inbox.codex-update"` and remove the
+copied plist from `~/Library/LaunchAgents`.
+
 The build context is this repository, and its bind mount supplies local configuration
 and paper data. The Obsidian notes folder is the only additional host mount.
 The historical ChatGPT workspace is not used for builds or runtime data.
@@ -398,22 +490,49 @@ Each date tab opens its `Summary.md`; click a title or the paper list to open th
 corresponding detailed Markdown note, including personal annotations and local figures.
 Notes refresh automatically while analysis runs.
 
+**Open saved PDF** opens the original library file in the Mac's default PDF app.
+Save highlights in that app to keep them with the library copy. The native Mac reader
+opens files directly. For the Docker reader, install the Mac helper once from this repository:
+
+```sh
+.venv/bin/python scripts/install_pdf_opener.py
+```
+
+The helper starts at login and accepts only saved-paper identifiers through the shared
+data folder; it does not listen on a network port. Re-run the installer after helper changes.
+Command-click or use the link's context menu to open the browser PDF when needed.
+
 On a paper's detailed reading, **Write my analysis in Obsidian** prepares a **My analysis**
 section above the generated description in that same `.md` file, then opens it using
 the [standard Obsidian URI](https://help.obsidian.md/Extending+Obsidian/Obsidian+URI).
-The section includes Interpretation, Questions, and Research connections. Repeated clicks
-reuse it, and existing personal text is preserved. If the browser does not launch Obsidian,
+The section is a blank writing area without prompts or explanatory comments. The link
+opens the Markdown file in Obsidian. Repeated clicks reuse it, remove unused prompts from
+the old template, and preserve existing personal text. Hidden generated-section markers
+remain so refreshing the review preserves your writing. If the browser does not launch Obsidian,
 click **Open prepared note**. Obsidian must have the containing vault registered.
+For Docker or paths accessed through a symlink, set `obsidian_vault` to the registered
+vault name or ID and `obsidian_vault_root` to its root directory in `config.toml` (see
+the example config). Links then use the vault plus a relative note path, avoiding
+differences between host and container paths. Without these settings, the resolved
+absolute path is used. URI values encode spaces as `%20`.
 
 **Discuss this paper with Codex** opens a chat beside the generated analysis (below it
 on narrow screens). Write a question and choose **Send message**. Codex consults the paper's
 source pages and recent conversation to answer, without rewriting the digest or changing
 relevance, exploration, or evidence-quality scores. Responses support Markdown and `$...$` math.
 
-Choose **Add to analysis** on a saved reply to append it to the currently open paper's
-Markdown file as a labeled **Codex discussion addition**, outside the generated section.
-This does not change scores, does not duplicate a reply already added to that note, and
-survives later analysis restarts. Your **My analysis** section remains yours to edit.
+Choose **Add to analysis** on a saved reply to turn its question and answer into a short,
+self-contained **Discussion takeaway** in the currently open paper's Markdown file.
+The Mac worker makes one summarization call using the selected exchange and earlier
+conversation for context, without downloading or rereading the PDF. The paragraph targets
+60-100 words (120 maximum), retaining the question's purpose, conclusion, important
+conditions, uncertainty and useful page references. Its instructions live in the
+**Discussion addition** section of `reading-protocol.md`.
+The button shows **Summarizing…** while the paragraph is prepared. The original conversation
+stays intact; a failed summary leaves the note unchanged and can be retried. The addition
+does not change scores, does not duplicate an exchange already added to that note, and
+survives later analysis restarts. Edits made in Obsidian while the paragraph is generated
+are preserved. Existing pasted discussion additions are left as written.
 
 The separate **Analyze paper** button starts the first analysis. It becomes **Retry analysis**
 after a failed attempt, or **Restart analysis** when a result already exists. Each request
@@ -422,6 +541,12 @@ and replaces its generated digest across its reading days. Conversation prompts 
 these fresh scores. The previous digest, scores, and figures remain available while the new
 reading runs; failed readings retain them. Notes are validated before publication, with
 rollback if a write fails. Personal text and saved discussion additions are preserved.
+Above the paper title, a small progress bar shows page batches completed, pages read,
+and the remaining assessment, writing and saving steps. It updates with the reader's
+eight-second refresh for individual-paper and whole-day analysis. Steps measure completed
+work, not elapsed time; preparation is indeterminate until the page count is known.
+The bar disappears after successful publication; interrupted analysis keeps its last counts
+and shows a retry message.
 Both discussion and paper analysis use the Mac's authenticated Codex CLI, even when the daily
 reading backend is OpenCode.
 
@@ -431,6 +556,12 @@ paper's reading days; drafts are saved in the browser. The most recent 12 messag
 as a prompt. Failed requests show an error beside the corresponding action;
 an interrupted worker can be restarted and the request retried. Discarding a paper removes
 its chat along with its other derived data, while preserving personal Markdown text.
+**Discard paper** stays available during analysis. It stops the active Codex process before
+removing the paper, then continues the running digest with the remaining papers using saved
+results and reading caches. Empty past days can be hidden while analysis continues;
+when none remain, the button says **No empty past days**. Today stays visible. The
+Docker reader and Mac worker coordinate discard requests through the shared
+data directory; restart both after upgrading an older installation.
 
 New paper downloads are processed in memory, with the existing full-page analysis.
 The application does not write a PDF to disk until you request **Save PDF + keep summary**.
