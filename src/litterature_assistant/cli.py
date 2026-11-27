@@ -33,6 +33,7 @@ def main():
     work.add_argument("--digest-json", type=Path, help="Import a saved raw CLI digest instead of contacting Scholar Inbox")
     commands.add_parser("status", help="Show the last run and setup state")
     commands.add_parser("analysis-worker", help="Run the Mac Codex worker for per-paper analysis chat")
+    commands.add_parser("scheduled-run", help="Run the latest due weekday digest once, with wake/login catch-up")
     browser = commands.add_parser("browse", help="Open the local browser app for daily reading and review")
     browser.add_argument("--port", type=int, default=8765)
     browser.add_argument("--host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
@@ -52,7 +53,10 @@ def main():
     args = parser.parse_args()
     try:
         cfg = load_config(args.config)
-        if args.command == "analysis-worker":
+        if args.command == "scheduled-run":
+            from .scheduler import scheduled_run
+            return scheduled_run(cfg)
+        elif args.command == "analysis-worker":
             from .paper_workspace import analysis_worker
             try:
                 analysis_worker(cfg)
@@ -75,7 +79,10 @@ def main():
                        for k in state["digests"].get(args.date.isoformat(), [])):
                     return 2
         elif args.command == "login":
-            login(cfg["root"]) if args.magic_link else password_login(cfg)
+            if args.magic_link:
+                login(cfg["root"], username=cfg["scholar_inbox"].get("username", "").strip())
+            else:
+                password_login(cfg)
             print("Scholar Inbox login verified. Credentials stay in the project's .secrets directory.")
         elif args.command == "doctor":
             backend = cfg["agent"].get("backend", "codex")
@@ -95,6 +102,8 @@ def main():
                     result = subprocess.run([cfg["agent"]["executable"], "login", "status"], capture_output=True, timeout=30)
                     checks["agent_authenticated"] = result.returncode == 0
             if args.online:
+                from .scholar import ensure_session
+                ensure_session(cfg)
                 papers = normalize_digest(cli_json(cfg["root"], "digest"))
                 checks["scholar_online"] = True
                 checks["digest_papers"] = len(papers)
@@ -103,6 +112,7 @@ def main():
                 return 2
         elif args.command == "status":
             report = {"last_finished_run": load_json(cfg["data_dir"] / "last-run.json")}
+            report["daily_schedule"] = load_json(cfg["data_dir"] / "scheduler" / "status.json")
             state = load_state(cfg["data_dir"] / "state.json")
             if state:
                 records = [state["papers"][key] for key in reading_order(state)]

@@ -9,7 +9,14 @@ import subprocess
 import sys
 from urllib.parse import parse_qs, quote, urlparse
 
-from .core import PipelineError, digest
+from .core import PipelineError, digest, load_json, save_json
+
+
+class AuthenticationRequired(PipelineError):
+    """A new user-provided credential is needed, rather than a network retry."""
+
+
+RENEW_LINK = "Scholar Inbox login link is no longer accepted. Run ./run.sh login --magic-link with a fresh email link."
 
 
 def environment(root: Path) -> dict:
@@ -37,9 +44,8 @@ def cli_json(root: Path, *args: str):
         raise PipelineError("Scholar Inbox returned an unexpected response; no digest was accepted.") from None
 
 
-def login(root: Path) -> None:
-    """Use the pinned CLI's client without putting the magic link in argv/history."""
-    link = getpass.getpass("Paste the Scholar Inbox login link (hidden): ").strip()
+def _magic_login(root: Path, link: str) -> None:
+    """Verify a link without exposing upstream errors, which may contain the token."""
     parsed = urlparse(link)
     if parsed.scheme != "https" or parsed.hostname not in ("www.scholar-inbox.com", "scholar-inbox.com"):
         raise PipelineError("Use the HTTPS login link from Scholar Inbox.")
@@ -50,21 +56,60 @@ def login(root: Path) -> None:
     os.environ["SCHOLAR_INBOX_API_BASE"] = env["SCHOLAR_INBOX_API_BASE"]
     # Import after selecting the project's private config directory.
     from scholarinboxcli.api.client import ScholarInboxClient
+    from scholarinboxcli.api.client import ApiError
+    import scholarinboxcli.config as config_module
+    config_module.CONFIG_DIR = root / ".secrets/scholarinboxcli"
+    config_module.CONFIG_PATH = config_module.CONFIG_DIR / "config.json"
     client = ScholarInboxClient(api_base="https://api.scholar-inbox.com")
     try:
         client.login_with_magic_link(link)
-        # Some endpoints return 200 HTML on failed authentication. Validate a digest.
+        # Verify authentication explicitly; a login endpoint's HTTP 200 isn't enough.
         info = client.session_info()
+        if isinstance(info, dict) and info.get("is_logged_in") is False:
+            raise AuthenticationRequired(RENEW_LINK)
         if not isinstance(info, dict) or info.get("is_logged_in") is not True:
-            raise PipelineError("Login not accepted.")
-        normalize_digest(client.get_digest())
+            raise PipelineError("Unexpected Scholar Inbox session response; retry later.")
+        client.save_cookies()
+    except AuthenticationRequired:
+        raise
+    except ApiError as error:
+        if error.status_code in (401, 410):
+            raise AuthenticationRequired(RENEW_LINK) from None
+        raise PipelineError("Scholar Inbox login could not be checked. Will retry; the saved link has not been marked expired.") from None
     except Exception:
-        raise PipelineError("Login could not be verified. Request a fresh Scholar Inbox link and retry.") from None
+        raise PipelineError("Scholar Inbox login could not be checked. Will retry; the saved link has not been marked expired.") from None
     finally:
         client.close()
         config = root / ".secrets/scholarinboxcli/config.json"
         if config.exists():
             config.chmod(0o600)
+
+
+def login(root: Path, *, username: str = "") -> None:
+    """Store only a verified link, in the private, git-ignored secrets directory."""
+    link = getpass.getpass("Paste the Scholar Inbox login link (hidden): ").strip()
+    _magic_login(root, link)
+    path = root / ".secrets/scholar-magic-link.json"
+    save_json(path, {"url": link, "username": username, "expired": False})
+    path.chmod(0o600)
+    save_json(root / ".secrets/account.json", {"username": username})
+
+
+def renew_session(cfg: dict) -> None:
+    path = cfg["root"] / ".secrets/scholar-magic-link.json"
+    saved = load_json(path, {})
+    username = cfg["scholar_inbox"].get("username", "").strip()
+    if saved and saved.get("username", "") == username:
+        if saved.get("expired"):
+            raise AuthenticationRequired(RENEW_LINK)
+        try:
+            _magic_login(cfg["root"], saved["url"])
+        except AuthenticationRequired:
+            save_json(path, dict(saved, expired=True))
+            raise
+        return
+    # Keep password login available for installations that have never saved a link.
+    password_login(cfg)
 
 
 def password_login(cfg: dict) -> None:
@@ -77,7 +122,7 @@ def password_login(cfg: dict) -> None:
     username = account.get("username", "").strip()
     password = os.environ.get(account.get("password_env", "")) or account.get("password", "")
     if not username or not password:
-        raise PipelineError("Fill scholar_inbox.username and password in config.toml, or run login --magic-link.")
+        raise AuthenticationRequired("Run ./run.sh login --magic-link once to save a reusable Scholar Inbox login link.")
     env = environment(cfg["root"])
     os.environ["XDG_CONFIG_HOME"] = env["XDG_CONFIG_HOME"]
     from scholarinboxcli.api import client as client_module
@@ -90,7 +135,7 @@ def password_login(cfg: dict) -> None:
         response = client.client.post("/api/password_login", json={"email": username, "password": password})
         challenge = any(term in response.text.lower() for term in ("turnstile", "captcha", "security verification"))
         if response.status_code == 400 and challenge:
-            raise PipelineError("Scholar Inbox requires browser security verification for password login. Run login --magic-link and use the login URL from a Scholar Inbox email.")
+            raise AuthenticationRequired("Scholar Inbox requires browser security verification for password login. Run login --magic-link and use the login URL from a Scholar Inbox email.")
         if response.status_code in (403, 429):
             raise PipelineError("Scholar Inbox blocked or rate-limited password login. Use a fresh email link with login --magic-link; no CAPTCHA bypass is attempted.")
         if response.status_code != 200:
@@ -118,7 +163,7 @@ def ensure_session(cfg: dict) -> None:
     previous = load_json(cfg["root"] / ".secrets/account.json", {})
     username = cfg["scholar_inbox"].get("username", "").strip()
     if not (cfg["root"] / ".secrets/scholarinboxcli/config.json").exists():
-        password_login(cfg)
+        renew_session(cfg)
         return
     if previous.get("username") and previous["username"] != username:
         password_login(cfg)
@@ -130,7 +175,7 @@ def ensure_session(cfg: dict) -> None:
         raise PipelineError("Could not check Scholar Inbox session; check connectivity or run login.") from None
     if isinstance(info, dict) and info.get("is_logged_in") is True:
         return
-    password_login(cfg)
+    renew_session(cfg)
 
 
 def rows_from(data) -> list[dict]:
