@@ -223,6 +223,7 @@ def day_data(cfg, day):
             continue
         result = record.get("result") or record.get("preview") or {}
         papers.append({"key": key, "title": paper["title"], "status": record["status"],
+                       "arxiv_url": "https://arxiv.org/abs/" + paper["arxiv"] if paper.get("arxiv") else "",
                        "favourite_id": "paper:" + key, "favourite": "paper:" + key in favourites,
                        "priority": score(result.get("priority")), "quality": result.get("quality"),
                        "exploration": score(result.get("exploration")), "keywords": keywords(result),
@@ -475,6 +476,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = move_library_paper(cfg, data["id"], data["source_id"], data["target_id"])
             elif self.path == "/api/libraries/set":
                 result = set_libraries(cfg, data["id"], data["libraries"])
+            elif self.path == "/api/pdf/open":
+                from .pdf_opener import request_open
+                if "note" in data:
+                    note = find_note(cfg, data["day"], data["note"])
+                    key = (note.get("paper") or {}).get("key", "")
+                else:
+                    key = data["key"]
+                result = request_open(cfg, key)
             elif self.path == "/api/review":
                 if type(data.get("sync_feedback", False)) is not bool:
                     raise ValueError()
@@ -491,6 +500,9 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/note/link":
                 from .personal_notes import link_arxiv
                 result = link_arxiv(cfg, data["day"], data["id"], data["link"], data.get("download", False))
+            elif self.path == "/api/paper/link":
+                from .review import change_arxiv_link
+                result = change_arxiv_link(cfg, data["key"], data["link"])
             elif self.path == "/api/note/download":
                 from .personal_notes import download_pdf
                 result = download_pdf(cfg, data["day"], data["id"])

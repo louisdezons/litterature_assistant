@@ -33,6 +33,7 @@ def main():
     work.add_argument("--digest-json", type=Path, help="Import a saved raw CLI digest instead of contacting Scholar Inbox")
     commands.add_parser("status", help="Show the last run and setup state")
     commands.add_parser("analysis-worker", help="Run the Mac Codex worker for per-paper analysis chat")
+    commands.add_parser("pdf-opener", help="Open saved PDFs requested by the Docker reader in the Mac default app")
     commands.add_parser("scheduled-run", help="Run the latest due weekday digest once, with wake/login catch-up")
     browser = commands.add_parser("browse", help="Open the local browser app for daily reading and review")
     browser.add_argument("--port", type=int, default=8765)
@@ -56,6 +57,12 @@ def main():
         if args.command == "scheduled-run":
             from .scheduler import scheduled_run
             return scheduled_run(cfg)
+        elif args.command == "pdf-opener":
+            from .pdf_opener import pdf_opener
+            try:
+                pdf_opener(cfg)
+            except KeyboardInterrupt:
+                pass
         elif args.command == "analysis-worker":
             from .paper_workspace import analysis_worker
             try:

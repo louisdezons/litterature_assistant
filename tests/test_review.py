@@ -9,7 +9,7 @@ import pytest
 from litterature_assistant.core import PipelineError, load_json, save_json, run_lock
 from litterature_assistant.documents import fetch_pdf
 from litterature_assistant.pipeline import run
-from litterature_assistant.review import decide, library_pdf, retry_feedback
+from litterature_assistant.review import change_arxiv_link, decide, library_pdf, retry_feedback
 from litterature_assistant.scholar import normalize_digest, rate_paper
 from litterature_assistant.notes import daily_notes
 from litterature_assistant.web import ReviewServer, day_data, render_markdown
@@ -87,6 +87,42 @@ def test_failed_download_does_not_mark_kept(cfg, monkeypatch):
     with pytest.raises(PipelineError):
         decide(cfg, key, 'keep')
     assert load_json(cfg['data_dir'] / 'state.json')['papers'][key].get('review') is None
+
+
+def test_saved_paper_source_and_pdf_survive_link_change_and_collection(cfg):
+    state, key = seed(cfg)
+    decide(cfg, key, 'keep')
+    original_pdf = library_pdf(cfg, key).read_bytes()
+    note = cfg['vault_dir'] / '2026-10-01' / 'A terrain paper.md'
+    note.write_text(note.read_text() + '\nMy annotation.')
+    result = change_arxiv_link(cfg, key, 'https://arxiv.org/pdf/2504.08385v2.pdf')
+    assert result == {'url': 'https://arxiv.org/abs/2504.08385v2', 'saved': True}
+    fixture = cfg['root'] / 'fixture.json'
+    save_json(fixture, [{'paper_id': 123, 'title': 'A terrain paper', 'arxiv_id': '2504.08385'}])
+    run(cfg, date(2026, 10, 2), fixture=fixture, collect_only=True, agent=FakeAgent(cfg))
+    record = load_json(cfg['data_dir'] / 'state.json')['papers'][key]
+    assert record['paper']['arxiv'] == '2504.08385v2'
+    assert record['paper']['pdf_url'] == 'https://arxiv.org/pdf/2504.08385v2'
+    assert record['paper']['key'] == key
+    assert record['paper']['scholar_id'] == '123'
+    assert record['review'] == 'kept'
+    assert library_pdf(cfg, key).read_bytes() == original_pdf
+    assert 'My annotation.' in note.read_text()
+    for day in state['digests']:
+        paper = day_data(cfg, day)['papers'][0]
+        assert paper['arxiv_url'] == result['url']
+        assert paper['saved']
+
+
+def test_change_link_rejects_invalid_urls_and_discarded_papers(cfg):
+    _, key = seed(cfg)
+    before = (cfg['data_dir'] / 'state.json').read_bytes()
+    with pytest.raises(PipelineError):
+        change_arxiv_link(cfg, key, 'https://attacker.test/paper.pdf')
+    assert (cfg['data_dir'] / 'state.json').read_bytes() == before
+    decide(cfg, key, 'discard')
+    with pytest.raises(PipelineError, match='unavailable'):
+        change_arxiv_link(cfg, key, '2504.08385')
 
 
 def test_discard_removes_every_generated_copy_and_never_resurrects(cfg):
@@ -267,6 +303,12 @@ def test_http_origin_token_and_asset_boundaries(cfg, host):
                 assert client.get('/assets/' + key + '/../../state.json').status_code == 404
                 assert client.post('/api/review', json={'key':key,'action':'discard'}).status_code == 403
                 headers={'Origin':server.origin,'X-Review-Token':server.token}
+                link = {'key': key, 'link': '2504.08385v2'}
+                assert client.post('/api/paper/link', json=link).status_code == 403
+                response = client.post('/api/paper/link', json=link, headers=headers)
+                assert response.status_code == 200
+                assert response.json()['url'] == 'https://arxiv.org/abs/2504.08385v2'
+                assert client.get(f'/assets/{key}/paper.pdf').content.startswith(b'%PDF')
                 assert client.post('/api/review', json={'key':key,'action':'summary'}, headers=headers).status_code == 200
                 assert client.post('/api/review', json={'key':key,'action':'discard'}, headers={**headers, 'Origin':'https://attacker.test'}).status_code == 403
                 response=client.post('/api/review', json={'key':key,'action':'discard'}, headers=headers)

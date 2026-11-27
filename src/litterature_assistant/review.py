@@ -29,6 +29,26 @@ def saved_pdf(cfg, key):
     return library if library.is_file() else legacy if legacy.is_file() else None
 
 
+def change_arxiv_link(cfg, key, link):
+    """Correct a paper's source without replacing its saved PDF or reading history."""
+    from .arxiv import arxiv_id
+    from .notes import daily_notes
+    identifier = arxiv_id(link)
+    paper_folder(cfg, key)
+    with run_lock(cfg["data_dir"]):
+        path = cfg["data_dir"] / "state.json"
+        state = load_state(path, {"papers": {}, "digests": {}})
+        record = state["papers"].get(key)
+        if not record or record["status"] == "discarded":
+            raise PipelineError("Paper is unavailable.")
+        source = {"arxiv": identifier, "url": f"https://arxiv.org/abs/{identifier}",
+                  "pdf_url": f"https://arxiv.org/pdf/{identifier}"}
+        # Keep the original key: summaries, PDFs, favourites and libraries refer to it.
+        record["source_override"] = source
+        record["paper"].update(source)
+        save_state(path, state)
+        daily_notes(cfg, state)
+        return {"url": source["url"], "saved": bool(saved_pdf(cfg, key))}
 
 
 def owned_note(cfg, day, filename):

@@ -86,6 +86,7 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
                 elif state["papers"][key]["status"] != "discarded":
                     if not paper.get("scholar_id"):
                         paper["scholar_id"] = state["papers"][key]["paper"].get("scholar_id", "")
+                    paper.update(state["papers"][key].get("source_override", {}))
                     state["papers"][key]["paper"] = paper
             replace_digest(cfg, state, day.isoformat(), keys)
             save_json(cfg["data_dir"] / "digests" / f"{day.isoformat()}.json",

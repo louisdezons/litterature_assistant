@@ -8,6 +8,7 @@ let emptyPastDays = [], removingEmptyDays = false;
 let favourites = [], favouritesView = false, contentHTML = null;
 let libraries = [], libraryView = '', libraryTarget = null;
 let unclassified = [], unclassifiedView = false;
+let paperLinkKey = '';
 const expandedLibraries = new Map();
 let libraryRenderKey = '', renderedLibraryView = '';
 const pendingFavourites = new Set();
@@ -383,28 +384,48 @@ function drawList(){
   $('summary').classList.toggle('selected',!selected&&!selectedNote);
   syncStars();
 }
+function savedPdfLink(href,request){
+  const a=el('a','Open saved PDF','pdf-link outline');a.href=href;a.target='_blank';a.rel='noopener noreferrer';a.title='Open the saved file in your default PDF app';
+  let opening=false;
+  a.onclick=async e=>{
+    if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();if(opening)return;opening=true;a.setAttribute('aria-busy','true');
+    notice('Opening the saved PDF in your default PDF app…');
+    try{await api('/api/pdf/open',request);notice('PDF opened in your default app. Save your highlights there to keep them with this library copy.');}
+    catch(error){notice(error.message,true);}
+    finally{opening=false;a.removeAttribute('aria-busy');}
+  };
+  return a;
+}
 function drawReview(){
   const box=$('review');box.replaceChildren();box.hidden=!selected&&!selectedNote;if(selectedNote){drawNoteReview(box);return;}if(!selected)return;
   const p=current.papers.find(p=>p.key===selected);if(!p)return;
-  const inner=el('div',undefined,'review-box');inner.append(el('p',p.review==='kept'?'Saved to your library':p.review==='summary_only'?'Summary kept':'What would you like to keep?','review-title'));
-  const buttons=el('div',undefined,'review-buttons');
+  const inner=el('div',undefined,'review-box');inner.append(el('p',p.saved?'Saved to your library':p.review==='summary_only'?'Summary kept':'What would you like to keep?','review-title'));
+  if(p.arxiv_url){const a=el('a',p.title,'linked-paper');a.href=p.arxiv_url;a.target='_blank';a.rel='noopener noreferrer';inner.append(a);}
+  const sourceButtons=el('div',undefined,'review-buttons note-paper-actions');
+  const link=el('button',p.arxiv_url?'Change arXiv link':'Link arXiv paper','outline');link.disabled=busy||job.status==='running';link.onclick=()=>{paperLinkKey=p.key;$('paper-arxiv-link').value=p.arxiv_url||'';$('link-paper-error').hidden=true;$('link-paper-dialog').showModal();$('paper-arxiv-link').focus();};sourceButtons.append(link);
+  if(p.saved)sourceButtons.append(savedPdfLink(`/assets/${p.key}/paper.pdf`,{key:p.key}));
+  inner.append(sourceButtons);
+  const buttons=el('div',undefined,'review-buttons note-paper-actions');
   for(const [action,title,cls] of [['keep','Save PDF + keep summary','primary'],['summary','Keep summary only','outline'],['discard','Discard paper','danger']]){
-    const b=el('button',title,cls);b.disabled=busy||(job.status==='running'&&action!=='discard')||(action==='keep'&&p.review==='kept')||(action==='summary'&&p.review!=='unreviewed');b.onclick=()=>review(p,action);buttons.append(b);
-  }inner.append(buttons);
+    if(p.saved&&action!=='discard')continue;
+    const b=el('button',title,cls);b.disabled=busy||(job.status==='running'&&action!=='discard')||(action==='summary'&&p.review!=='unreviewed');b.onclick=()=>review(p,action);buttons.append(b);
+  }if(!p.saved)inner.append(buttons);
   const label=el('label',undefined,'check'),check=document.createElement('input');check.type='checkbox';check.id='sync-feedback';check.checked=feedbackChoices.get(p.key)||false;check.onchange=()=>feedbackChoices.set(p.key,check.checked);check.disabled=!p.can_feedback||busy;label.append(check,document.createTextNode('Also send interest / disinterest to Scholar Inbox'));inner.append(label);
   inner.append(el('p',!p.can_feedback?'Feedback is unavailable until this paper has a verified Scholar Inbox ID. Local review still works.':'Save or keep sends interest; discard sends disinterest. arXiv papers are matched to a verified Scholar Inbox ID first.','hint'));
   inner.append(el('p','Discard removes generated summaries, figures, reading caches and saved PDFs across all days. Your personal annotations remain.','hint'));
   if(p.feedback)inner.append(el('p',p.feedback.status==='sent'?'✓ Feedback sent to Scholar Inbox.':`Feedback ${p.feedback.status}. ${p.feedback.error||''}`,'hint'));
+  if(p.saved)inner.append(buttons);
   box.append(inner);
 }
 function drawNoteReview(box){
   const note=current.notes.find(n=>n.id===selectedNote);if(!note)return;
-  const inner=el('div',undefined,'review-box');inner.append(el('p',note.paper?'Linked arXiv paper':'Link a paper to your note','review-title'));
+  const inner=el('div',undefined,'review-box');inner.append(el('p',note.saved?'Saved to your library':note.paper?'Linked arXiv paper':'Link a paper to your note','review-title'));
   if(note.paper){const a=el('a',note.paper.title,'linked-paper');a.href=note.paper.url;a.target='_blank';a.rel='noopener noreferrer';inner.append(a);}
   const buttons=el('div',undefined,'review-buttons note-paper-actions');
   const link=el('button',note.paper?'Change arXiv link':'Link arXiv paper',note.paper?'outline':'primary');link.disabled=busy||job.status==='running';link.onclick=()=>{$('note-arxiv-link').value=note.paper?.url||note.suggested_arxiv||'';$('note-download').checked=false;$('link-note-error').hidden=true;$('link-note-dialog').showModal();$('note-arxiv-link').focus();};buttons.append(link);
   if(note.paper){
-    if(note.saved){const a=el('a','Open saved PDF','pdf-link outline');a.href=`/note-assets/${day}/${note.id}/paper.pdf`;a.target='_blank';a.rel='noopener noreferrer';buttons.append(a);}
+    if(note.saved)buttons.append(savedPdfLink(`/note-assets/${day}/${note.id}/paper.pdf`,{day,note:note.id}));
     else{const save=el('button','Save PDF to library','primary');save.disabled=busy||job.status==='running';save.onclick=async()=>{const d=day;busy=true;drawReview();notice('Saving the linked paper’s PDF…');try{await api('/api/note/download',{day:d,id:note.id});notice('PDF saved to your library. Your note is unchanged.');}catch(e){notice(e.message,true);}finally{busy=false;await load();}};buttons.append(save);}
   }
   inner.append(buttons,el('p','Your Markdown stays untouched. Linking a paper does not start an analysis or download a PDF unless you choose to.','hint'));box.append(inner);
@@ -556,6 +577,13 @@ async function review(p,action){
   try{const result=await api('/api/review',{key:p.key,action,sync_feedback:sync});notice(result.feedback?.status==='failed'?`Local review saved. ${result.feedback.error}`:action==='discard'?'Paper discarded. Local assets and generated summaries removed.':action==='keep'?'PDF saved to library. Summary kept.':'Summary kept.',result.feedback?.status==='failed');if(action==='discard')route(day);}
   catch(e){notice(e.message,true);}finally{busy=false;await load();}
 }
+$('close-link-paper').onclick=()=>$('link-paper-dialog').close();
+$('link-paper-form').onsubmit=async e=>{
+  e.preventDefault();const key=paperLinkKey;busy=true;$('link-paper-submit').disabled=true;$('link-paper-error').hidden=true;
+  try{await api('/api/paper/link',{key,link:$('paper-arxiv-link').value});$('link-paper-dialog').close();notice('arXiv link updated. Existing summaries and saved PDFs are unchanged.');}
+  catch(err){$('link-paper-error').textContent=err.message;$('link-paper-error').hidden=false;}
+  finally{busy=false;$('link-paper-submit').disabled=false;await load();}
+};
 $('close-link-note').onclick=()=>$('link-note-dialog').close();
 $('link-note-form').onsubmit=async e=>{
   e.preventDefault();const d=day,id=selectedNote;busy=true;$('link-note-submit').disabled=true;$('link-note-error').hidden=true;
@@ -609,5 +637,5 @@ $('add-form').onsubmit=async e=>{
 };
 $('analyze').onclick=async()=>{try{$('analyze').disabled=true;displayJob(await api('/api/analyze',{day}));drawReview();}catch(e){notice(e.message,true);$('analyze').disabled=false;}};
 window.addEventListener('hashchange',()=>load().catch(e=>notice(e.message,true)));
-setInterval(()=>{if(!busy&&!draggedLibraryPaper&&!libraryMoveBusy&&!pendingFavourites.size&&!$('add-dialog').open&&!$('link-note-dialog').open&&!$('library-dialog').open&&!$('new-library-dialog').open&&!$('move-library-dialog').open&&!document.hidden)load().catch(e=>notice(e.message,true));},8000);
+setInterval(()=>{if(!busy&&!draggedLibraryPaper&&!libraryMoveBusy&&!pendingFavourites.size&&!$('add-dialog').open&&!$('link-note-dialog').open&&!$('link-paper-dialog').open&&!$('library-dialog').open&&!$('new-library-dialog').open&&!$('move-library-dialog').open&&!document.hidden)load().catch(e=>notice(e.message,true));},8000);
 load().catch(e=>notice(e.message,true));

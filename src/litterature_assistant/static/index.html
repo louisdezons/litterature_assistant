@@ -134,6 +134,13 @@
       <p id="add-error" role="alert" hidden></p><button id="add-submit" class="primary" type="submit">Add to daily reading</button>
     </form>
   </dialog>
+  <dialog id="link-paper-dialog">
+    <form id="link-paper-form"><div class="dialog-head"><span class="eyebrow">PAPER SOURCE</span><button type="button" id="close-link-paper" class="quiet" aria-label="Close link dialog">✕</button></div>
+      <h2>Change arXiv link</h2><p>Correct the source link for this paper across all reading days. Existing summaries and saved PDFs stay unchanged. Future downloads use the new link.</p>
+      <label>arXiv link or identifier<input id="paper-arxiv-link" required placeholder="https://arxiv.org/abs/2609.12345" autocomplete="off"></label>
+      <p id="link-paper-error" role="alert" hidden></p><button id="link-paper-submit" class="primary" type="submit">Save link</button>
+    </form>
+  </dialog>
   <dialog id="link-note-dialog">
     <form id="link-note-form"><div class="dialog-head"><span class="eyebrow">YOUR INDEPENDENT NOTE</span><button type="button" id="close-link-note" class="quiet" aria-label="Close link dialog">✕</button></div>
       <h2>Link an arXiv paper</h2><p>Associate this note with a paper. The link will also appear in the daily digest.</p>
