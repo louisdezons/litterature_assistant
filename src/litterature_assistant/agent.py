@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import time
 
+from .cancellation import run_codex
+from .codex_settings import catalog, preferences, validate_selection
 from .core import PipelineError, load_json, save_json
 from .scoring import score
 from .reading_protocol import load_protocol
@@ -77,6 +79,7 @@ class CallBudget(PipelineError):
 class CodexAgent:
     def __init__(self, cfg: dict):
         self.cfg = cfg
+        self.selection = preferences(cfg)
         self.calls = 0
 
     def ask(self, prompt: str, schema: dict, images: list[Path] | None = None) -> dict:
@@ -84,15 +87,21 @@ class CodexAgent:
         settings = self.cfg["agent"]
         if self.calls >= settings["max_calls_per_run"]:
             raise CallBudget("Agent call budget reached; remaining work stays queued for the next run.")
+        if self.calls == 0 and self.selection["model"]:
+            validate_selection(self.selection, catalog(self.cfg)["models"])
         self.calls += 1
-        # Inherit the user's selected Codex model and login. No separate API keys.
+        overrides = []
+        if self.selection["model"]:
+            overrides += ["--model", self.selection["model"]]
+            if self.selection["effort"]:
+                overrides += ["-c", "model_reasoning_effort=" + json.dumps(self.selection["effort"])]
         work = self.cfg["data_dir"] / "agent-work"
         work.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             folder = Path(temporary)
             schema_path, output = folder / "schema.json", folder / "answer.json"
             save_json(schema_path, schema)
-            command = [settings["executable"], "-c", 'approval_policy="never"',
+            command = [settings["executable"], *overrides, "-c", 'approval_policy="never"',
                        "-c", 'web_search="disabled"', "exec", "--sandbox", "read-only",
                        "--skip-git-repo-check", "--ephemeral", "--color", "never",
                        "--output-schema", str(schema_path), "--output-last-message", str(output),
@@ -101,8 +110,8 @@ class CodexAgent:
                 command += ["--image", str(image)]
             command += ["-"]
             try:
-                result = subprocess.run(command, input=protocol.render("Global policy") + "\n" + prompt, capture_output=True,
-                                        text=True, timeout=settings["timeout_seconds"])
+                result = run_codex(command, input=protocol.render("Global policy") + "\n" + prompt,
+                                   timeout=settings["timeout_seconds"])
             except (OSError, subprocess.TimeoutExpired):
                 raise PipelineError("Codex could not run or timed out. Check the CLI login and retry.") from None
             if result.returncode or not output.exists():
@@ -283,11 +292,19 @@ def make_agent(cfg: dict):
 
 
 def read_paper(agent: CodexAgent | OpenCodeAgent, paper: dict, pages: list[dict], folder: Path,
-               thesis: str, fingerprint: str, language: str) -> dict:
+               thesis: str, fingerprint: str, language: str, *, progress=None) -> dict:
     protocol = load_protocol(agent.cfg)
     batch_size = agent.cfg["agent"]["pages_per_request"]
     maps = []
     cache = folder / "reading" / fingerprint / protocol.fingerprint
+    batches = (len(pages) + batch_size - 1) // batch_size
+
+    def report(stage, completed, pages_read):
+        if progress:
+            progress(stage=stage, completed=completed, total=batches + 3,
+                     pages_read=pages_read, pages_total=len(pages))
+
+    report("reading", 0, 0)
     for start in range(0, len(pages), batch_size):
         batch = pages[start:start + batch_size]
         numbers = [p["page"] for p in batch]
@@ -309,11 +326,13 @@ def read_paper(agent: CodexAgent | OpenCodeAgent, paper: dict, pages: list[dict]
                     raise PipelineError("Agent returned invalid crop coordinates.")
             save_json(cache_path, answer)
         maps.append(answer)
+        report("reading", len(maps), min(start + len(batch), len(pages)))
     visuals = []
     for item in maps:
         for visual in item["visuals"]:
             visuals.append(dict(visual, id=f"visual-{len(visuals) + 1}"))
     assessment_path = cache / f"assessment-v{ANALYSIS_VERSION}.json"
+    report("assessing", batches, len(pages))
     assessment = load_json(assessment_path)
     if assessment is None:
         prompt = protocol.render("Paper assessment",
@@ -325,6 +344,7 @@ def read_paper(agent: CodexAgent | OpenCodeAgent, paper: dict, pages: list[dict]
         save_json(assessment_path, assessment)
     depth = analysis_depth(assessment["priority"], assessment["quality"], assessment["exploration"])
     final_path = cache / f"synthesis-v{ANALYSIS_VERSION}-{depth}.json"
+    report("writing", batches + 1, len(pages))
     result = load_json(final_path)
     if result is None:
         prompt = protocol.render("Paper synthesis",
@@ -343,6 +363,7 @@ def read_paper(agent: CodexAgent | OpenCodeAgent, paper: dict, pages: list[dict]
     result.update(assessment, depth=depth, analysis_version=ANALYSIS_VERSION)
     result["visuals"] = [v for v in visuals if v["id"] in result["selected_visuals"]]
     result["pages_read"] = len(pages)
+    report("saving", batches + 2, len(pages))
     return result
 
 
@@ -393,4 +414,3 @@ def summarize_discussion(agent, title, question, answer, history, language):
             or re.search(r"(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>)", paragraph)):
         raise PipelineError("The discussion summary was not one short paragraph. Please retry; the note is unchanged.")
     return " ".join(paragraph.split())
-

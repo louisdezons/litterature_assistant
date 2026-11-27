@@ -36,6 +36,8 @@ from .libraries import create_library, library_data, move_library_paper, read_li
 from .paper_workspace import (add_to_analysis, analysis_action, analysis_job, codex_executable,
                               conversation, discussion_marker, enqueue_analysis, paper_context,
                               prepare_personal_analysis, validate_request, worker_available)
+from .codex_settings import settings_view, save_preferences
+from .analysis_progress import paper_progress
 
 STATIC = Path(__file__).parent / "static"
 
@@ -71,8 +73,10 @@ def empty_past_days(cfg, state=None, discovered=None):
 
 def remove_empty_days(cfg):
     # Only remove navigation entries; retain digests, feedback and vault contents.
-    # Recheck under the same lock used by collection, analysis and review.
-    with run_lock(cfg["data_dir"]):
+    # Serialize navigation updates independently of long-running analysis. Days
+    # with new content automatically reappear in reading_days, even if it arrives
+    # between this snapshot and saving the hidden-day preferences.
+    with run_lock(cfg["data_dir"] / "navigation"):
         path = cfg["data_dir"] / "removed-empty-days.json"
         removed = set(load_json(path, []))
         eligible = empty_past_days(cfg)
@@ -248,6 +252,7 @@ def paper_data(cfg, day, key):
             chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
     text = path.read_text()
     return {"html": render_markdown(cfg, state, day, text),
+            "progress": paper_progress(cfg, key, state["papers"][key], chat),
             "chat": dict(chat, analysis_action=analysis_action(state["papers"][key], chat),
                          messages=[dict(m, html=render_markdown(cfg, state, day, m["text"]),
                                         added=discussion_marker(m["id"]) in text)
@@ -399,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200, {"days": days, "counts": reading_day_counts(cfg, days),
                                    "empty_past_days": sorted(set(days) & empty_past_days(cfg), reverse=True),
                                    "job": self.server.current_job()})
+            elif parsed.path == "/api/codex-settings":
+                self.respond(200, settings_view(cfg, codex_executable(cfg)))
             elif parsed.path == "/api/identity":
                 self.respond(200, {"app": "litterature-assistant", "instance": digest(str(cfg["config_path"]))})
             elif parsed.path == "/api/day":
@@ -458,6 +465,8 @@ class Handler(BaseHTTPRequestHandler):
             cfg = self.server.cfg
             if self.path == "/api/days/remove-empty":
                 result = remove_empty_days(cfg)
+            elif self.path == "/api/codex-settings":
+                result = save_preferences(cfg, data["model"], data["effort"])
             elif self.path == "/api/favourite":
                 result = set_favourite(cfg, data["id"], data["favourite"])
             elif self.path == "/api/library":
@@ -469,7 +478,11 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/review":
                 if type(data.get("sync_feedback", False)) is not bool:
                     raise ValueError()
-                result = decide(cfg, data["key"], data["action"], data.get("sync_feedback", False))
+                if data["action"] == "discard":
+                    from .review import request_discard
+                    result = request_discard(cfg, data["key"], data.get("sync_feedback", False))
+                else:
+                    result = decide(cfg, data["key"], data["action"], data.get("sync_feedback", False))
             elif self.path == "/api/feedback/retry":
                 result = retry_feedback(cfg, data["key"])
             elif self.path == "/api/arxiv":

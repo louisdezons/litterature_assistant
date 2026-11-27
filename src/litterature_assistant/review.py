@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 
+from .cancellation import analysis_lock
 from .state import apply_discards, load_state, save_state
 from .core import END, START, PipelineError, atomic_write, load_json, run_lock, save_json
 from .documents import fetch_pdf
@@ -26,6 +27,8 @@ def saved_pdf(cfg, key):
     library = library_pdf(cfg, key)
     legacy = paper_folder(cfg, key) / "paper.pdf"
     return library if library.is_file() else legacy if legacy.is_file() else None
+
+
 
 
 def owned_note(cfg, day, filename):
@@ -94,70 +97,73 @@ def purge_discarded(cfg, state):
 
 
 def decide(cfg, key, action, sync_feedback=False):
+    with run_lock(cfg["data_dir"]):
+        return _decide_locked(cfg, key, action, sync_feedback)
+
+
+def _decide_locked(cfg, key, action, sync_feedback=False):
     from .notes import daily_notes
     from .scholar import rate_paper
     if action not in ("keep", "summary", "discard"):
         raise PipelineError("Unknown review action.")
-    with run_lock(cfg["data_dir"]):
-        path = cfg["data_dir"] / "state.json"
-        state = load_state(path, {"papers": {}, "digests": {}})
-        record = state["papers"].get(key)
-        if record is None:
-            raise PipelineError("Unknown paper.")
-        paper_folder(cfg, key)
-        if record["status"] == "discarded" and action != "discard":
-            raise PipelineError("This paper has already been discarded.")
-        if record["status"] == "discarded":
-            purge_discarded(cfg, state)
-            daily_notes(cfg, state)
-            return {"review": "discarded", "feedback": record.get("feedback")}
-        if sync_feedback and not record["paper"].get("scholar_id"):
-            record["paper"]["scholar_dates"] = sorted(
-                (day for day, keys in state["digests"].items() if key in keys), reverse=True)
-        if action == "keep":
-            target = library_pdf(cfg, key)
-            source = saved_pdf(cfg, key)
-            if not target.exists():
-                if source:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, target)
-                else:
-                    fetch_pdf(record["paper"].get("pdf_url", ""), target, cfg)
-            record["review"] = "kept"
-        elif action == "summary":
-            record["review"] = "summary_only"
-        else:
-            # Save the tombstone first: a crash cannot resurrect discarded content.
-            old = record
-            record = {"paper": {"key": key, "scholar_id": old["paper"].get("scholar_id", "")},
-                      "status": "discarded", "review": "discarded"}
-            if old.get("feedback"):
-                record["feedback"] = old["feedback"]
-            if sync_feedback and old["paper"].get("arxiv"):
-                record["paper"]["arxiv"] = old["paper"]["arxiv"]
-                record["paper"]["scholar_dates"] = old["paper"].get("scholar_dates", [])
-                if old["paper"].get("title"):
-                    record["paper"]["title"] = old["paper"]["title"]
-            state["papers"][key] = record
-        record["reviewed_at"] = datetime.now(timezone.utc).isoformat()
-        if sync_feedback:
-            record["feedback"] = {"rating": -1 if action == "discard" else 1, "status": "pending"}
-        if action == "discard":
-            save_json(path.parent / "discards" / f"{key}.json", record)
-        save_state(path, state)
+    path = cfg["data_dir"] / "state.json"
+    state = load_state(path, {"papers": {}, "digests": {}})
+    record = state["papers"].get(key)
+    if record is None:
+        raise PipelineError("Unknown paper.")
+    paper_folder(cfg, key)
+    if record["status"] == "discarded" and action != "discard":
+        raise PipelineError("This paper has already been discarded.")
+    if record["status"] == "discarded":
         purge_discarded(cfg, state)
         daily_notes(cfg, state)
-        if sync_feedback:
-            try:
-                rate_paper(cfg, record["paper"], record["feedback"]["rating"])
-                record["feedback"]["status"] = "sent"
-                if action == "discard":
-                    record["paper"] = {"key": key, "scholar_id": record["paper"].get("scholar_id", "")}
-            except PipelineError as error:
-                record["feedback"].update(status="failed", error=str(error))
-            save_state(path, state)
-        return {"review": record["review"], "feedback": record.get("feedback")}
-
+        return {"review": "discarded", "feedback": record.get("feedback")}
+    if sync_feedback and not record["paper"].get("scholar_id"):
+        record["paper"]["scholar_dates"] = sorted(
+            (day for day, keys in state["digests"].items() if key in keys), reverse=True)
+    if action == "keep":
+        target = library_pdf(cfg, key)
+        source = saved_pdf(cfg, key)
+        if not target.exists():
+            if source:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            else:
+                fetch_pdf(record["paper"].get("pdf_url", ""), target, cfg)
+        record["review"] = "kept"
+    elif action == "summary":
+        record["review"] = "summary_only"
+    else:
+        # Save the tombstone first: a crash cannot resurrect discarded content.
+        old = record
+        record = {"paper": {"key": key, "scholar_id": old["paper"].get("scholar_id", "")},
+                  "status": "discarded", "review": "discarded"}
+        if old.get("feedback"):
+            record["feedback"] = old["feedback"]
+        if sync_feedback and old["paper"].get("arxiv"):
+            record["paper"]["arxiv"] = old["paper"]["arxiv"]
+            record["paper"]["scholar_dates"] = old["paper"].get("scholar_dates", [])
+            if old["paper"].get("title"):
+                record["paper"]["title"] = old["paper"]["title"]
+        state["papers"][key] = record
+    record["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+    if sync_feedback:
+        record["feedback"] = {"rating": -1 if action == "discard" else 1, "status": "pending"}
+    if action == "discard":
+        save_json(path.parent / "discards" / f"{key}.json", record)
+    save_state(path, state)
+    purge_discarded(cfg, state)
+    daily_notes(cfg, state)
+    if sync_feedback:
+        try:
+            rate_paper(cfg, record["paper"], record["feedback"]["rating"])
+            record["feedback"]["status"] = "sent"
+            if action == "discard":
+                record["paper"] = {"key": key, "scholar_id": record["paper"].get("scholar_id", "")}
+        except PipelineError as error:
+            record["feedback"].update(status="failed", error=str(error))
+        save_state(path, state)
+    return {"review": record["review"], "feedback": record.get("feedback")}
 
 def retry_feedback(cfg, key):
     from .scholar import rate_paper
@@ -178,3 +184,50 @@ def retry_feedback(cfg, key):
             feedback.update(status="failed", error=str(error))
         save_state(path, state)
         return feedback
+
+
+def process_discard_requests(cfg):
+    """Called only with the pipeline lock held and model execution stopped."""
+    for request in sorted((cfg["data_dir"] / "discard-requests").glob("*.json")):
+        data = load_json(request)
+        try:
+            result = _decide_locked(cfg, data["key"], "discard", data["sync_feedback"])
+            job_path = cfg["data_dir"] / "paper-analysis-job.json"
+            job = load_json(job_path, {})
+            if job.get("key") == data["key"]:
+                save_json(job_path, {"status": "idle"})
+            response = {"result": result}
+        except (PipelineError, OSError):
+            response = {"error": "Could not finish discarding the paper. Check local file access and retry."}
+        save_json(request.parent / "done" / request.name, response)
+        request.unlink()
+
+
+def request_discard(cfg, key, sync_feedback=False):
+    """Request a stop; the lock owner performs cleanup after the CLI has exited."""
+    import time
+    from uuid import uuid4
+    paper_folder(cfg, key)
+    state = load_state(cfg["data_dir"] / "state.json", {"papers": {}})
+    if key not in state["papers"]:
+        raise PipelineError("Unknown paper.")
+    request = cfg["data_dir"] / "discard-requests" / (uuid4().hex + ".json")
+    response = request.parent / "done" / request.name
+    save_json(request, {"key": key, "sync_feedback": sync_feedback})
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+                process_discard_requests(cfg)
+        except PipelineError as error:
+            if str(error) != "Another pipeline run is already active.":
+                raise
+        if response.exists():
+            result = load_json(response)
+            response.unlink(missing_ok=True)
+            if "error" in result:
+                raise PipelineError(result["error"])
+            return result["result"]
+        if time.monotonic() >= deadline:
+            raise PipelineError("Discard is queued while analysis stops. Refresh shortly; if it stays active, restart the analysis worker.")
+        time.sleep(.1)

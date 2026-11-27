@@ -21,6 +21,65 @@ async function api(path, body) {
   const data=await r.json(); if(!r.ok)throw new Error(data.error || 'Request failed.');return data;
 }
 function notice(message, error=false){$('notice').textContent=message;$('notice').className=error?'error':'';$('notice').hidden=false;}
+const codexDialog = $('codex-dialog'), codexModel = $('codex-model'), codexEffort = $('codex-effort');
+let codexModels = [], settingsLoad = 0;
+
+function showCodexEfforts(selected = '') {
+  const model = codexModels.find(item => item.id === codexModel.value);
+  codexEffort.replaceChildren(new Option('Use Codex setting', ''));
+  for (const effort of model?.efforts || []) codexEffort.add(new Option(effort, effort));
+  codexEffort.value = model?.efforts.includes(selected) ? selected : '';
+  codexEffort.disabled = !model?.efforts.length;
+}
+codexModel.onchange = () => showCodexEfforts();
+$('close-codex-settings').onclick = () => codexDialog.close();
+$('open-codex-settings').onclick = async () => {
+  const request = ++settingsLoad;
+  const status = $('codex-catalog-status'), error = $('codex-settings-error');
+  error.hidden = true;
+  status.textContent = 'Loading models…';
+  codexModel.replaceChildren();
+  codexEffort.replaceChildren();
+  codexModel.disabled = codexEffort.disabled = $('save-codex-settings').disabled = true;
+  codexDialog.showModal();
+  try {
+    const data = await api('/api/codex-settings');
+    if (request !== settingsLoad) return;
+    codexModels = data.models;
+    codexModel.add(new Option('Use Codex setting', ''));
+    for (const model of codexModels) codexModel.add(new Option(model.name, model.id));
+    const {model, effort} = data.selection;
+    const saved = codexModels.find(item => item.id === model);
+    codexModel.value = saved ? model : '';
+    showCodexEfforts(effort);
+    status.textContent = data.updated
+      ? data.version + ' · Catalog checked ' + new Date(data.updated * 1000).toLocaleString()
+      : 'Start the Mac analysis worker to load the model list.';
+    if (model && (!saved || (effort && !saved.efforts.includes(effort)))) {
+      error.textContent = 'Saved choice (' + [model, effort].filter(Boolean).join(', ') + ') is unavailable. Choose and save a new setting.';
+      error.hidden = false;
+    }
+    codexModel.disabled = !codexModels.length;
+    $('save-codex-settings').disabled = false;
+  } catch (err) {
+    status.textContent = err.message;
+  }
+};
+$('codex-settings-form').onsubmit = async event => {
+  event.preventDefault();
+  const save = $('save-codex-settings');
+  save.disabled = true;
+  try {
+    await api('/api/codex-settings', {model: codexModel.value, effort: codexEffort.value});
+    codexDialog.close();
+    notice('Codex settings saved for the next analysis.');
+  } catch (err) {
+    $('codex-settings-error').textContent = err.message;
+    $('codex-settings-error').hidden = false;
+  } finally {
+    save.disabled = false;
+  }
+};
 function route(d, key='', note=''){location.hash=new URLSearchParams({day:d,...(key?{paper:key}:note?{note}:{})}).toString();}
 function sourceHash(source){return '#'+new URLSearchParams({day:source.day,...(source.key?{paper:source.key}:{note:source.note})});}
 function libraryHash(id){return '#'+new URLSearchParams({library:id,...(day?{day}:{})});}
@@ -291,12 +350,12 @@ function decorateContent(){
   }
   syncStars();
 }
-function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='add'?'Preparing a short discussion takeaway…':j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. Review actions become available when analysis finishes.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
+function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='add'?'Preparing a short discussion takeaway…':j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. You can discard a paper during analysis; remaining papers will continue.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
 function drawDays(){
   const hadTabFocus=document.activeElement?.getAttribute('role')==='tab';
   const cleanup=$('remove-empty-days');
-  cleanup.disabled=removingEmptyDays||busy||job.status==='running'||!emptyPastDays.length;
-  cleanup.textContent=removingEmptyDays?'Removing…':'Remove empty past days';
+  cleanup.disabled=removingEmptyDays||busy||!emptyPastDays.length;
+  cleanup.textContent=removingEmptyDays?'Removing…':emptyPastDays.length?'Remove empty past days':'No empty past days';
   cleanup.title=emptyPastDays.length?`Remove ${emptyPastDays.length} past ${emptyPastDays.length===1?'day':'days'} with no papers or personal notes from the bar. Vault files are kept.`:'No empty past days to remove.';
   $('date-count').textContent=`${days.length} reading days`;$('days').replaceChildren();
   for(const d of days){const dt=new Date(d+'T12:00:00'),b=el('button',undefined,'day');b.role='tab';b.setAttribute('aria-selected',String(d===day&&!favouritesView&&!libraryView));b.tabIndex=d===day?0:-1;b.append(el('small',dt.toLocaleDateString('en-GB',{weekday:'short',year:'numeric'})),el('span',dt.toLocaleDateString('en-GB',{day:'numeric',month:'short'})));const counts=dayCounts[d];if(counts){const meta=el('span',undefined,'day-counts');meta.title='Unread: not added to a library and no PDF saved locally';meta.append(el('span',`${counts.papers} ${counts.papers===1?'paper':'papers'}`),el('span',`${counts.unread} unread`));b.append(meta);}b.onclick=()=>route(d);b.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();let i=days.indexOf(d);i=e.key==='Home'?0:e.key==='End'?days.length-1:(i+(e.key==='ArrowRight'?1:-1)+days.length)%days.length;route(days[i]);}};$('days').append(b);if(hadTabFocus&&d===day)b.focus({preventScroll:true});}
@@ -330,7 +389,7 @@ function drawReview(){
   const inner=el('div',undefined,'review-box');inner.append(el('p',p.review==='kept'?'Saved to your library':p.review==='summary_only'?'Summary kept':'What would you like to keep?','review-title'));
   const buttons=el('div',undefined,'review-buttons');
   for(const [action,title,cls] of [['keep','Save PDF + keep summary','primary'],['summary','Keep summary only','outline'],['discard','Discard paper','danger']]){
-    const b=el('button',title,cls);b.disabled=busy||job.status==='running'||(action==='keep'&&p.review==='kept')||(action==='summary'&&p.review!=='unreviewed');b.onclick=()=>review(p,action);buttons.append(b);
+    const b=el('button',title,cls);b.disabled=busy||(job.status==='running'&&action!=='discard')||(action==='keep'&&p.review==='kept')||(action==='summary'&&p.review!=='unreviewed');b.onclick=()=>review(p,action);buttons.append(b);
   }inner.append(buttons);
   const label=el('label',undefined,'check'),check=document.createElement('input');check.type='checkbox';check.id='sync-feedback';check.checked=feedbackChoices.get(p.key)||false;check.onchange=()=>feedbackChoices.set(p.key,check.checked);check.disabled=!p.can_feedback||busy;label.append(check,document.createTextNode('Also send interest / disinterest to Scholar Inbox'));inner.append(label);
   inner.append(el('p',!p.can_feedback?'Feedback is unavailable until this paper has a verified Scholar Inbox ID. Local review still works.':'Save or keep sends interest; discard sends disinterest. arXiv papers are matched to a verified Scholar Inbox ID first.','hint'));
@@ -362,6 +421,7 @@ async function load(){
   const nextDay=days.includes(hash.get('day'))?hash.get('day'):days[0]||'';
   const changed=nextDay!==day||selected!==(hash.get('paper')||'')||selectedNote!==(hash.get('note')||'')||nextView!==favouritesView||nextLibrary!==libraryView||nextUnclassified!==unclassifiedView;day=nextDay;libraryView=nextLibrary;favouritesView=nextView;unclassifiedView=nextUnclassified;selected=hash.get('paper')||'';selectedNote=selected?'':hash.get('note')||'';displayJob(list.job);drawDays();
   const collectionView=favouritesView||!!libraryView||unclassifiedView;
+  if(changed||collectionView||!selected)$('paper-progress').hidden=true;
   $('unclassified-count').textContent=unclassified.length;$('open-unclassified').setAttribute('aria-pressed',String(unclassifiedView));$('open-unclassified').classList.toggle('selected',unclassifiedView);
   $('workspace').classList.toggle('show-favourites',collectionView);resizeLibrary();$('favourites-view').hidden=!collectionView;$('daily-sidebar').hidden=collectionView;drawLibraries();
   for(const id of ['reader-top','content','feedback-queue','paper-libraries'])$(id).hidden=collectionView;
@@ -377,12 +437,31 @@ async function load(){
   if(!data.notes.some(n=>n.id===selectedNote))selectedNote='';
   $('analyze').disabled=busy||job.status==='running'||!data.can_analyze;
   let html=data.summary;
-  if(selected){const detail=await api('/api/paper?'+new URLSearchParams({day,key:selected}));if(version!==generation)return;html=detail.html;drawPaperWorkspace(detail.chat);}
+  if(selected){const detail=await api('/api/paper?'+new URLSearchParams({day,key:selected}));if(version!==generation)return;html=detail.html;drawPaperWorkspace(detail.chat);drawPaperProgress(detail.progress);}
+  else $('paper-progress').hidden=true;
   if(selectedNote){const detail=await api('/api/note?'+new URLSearchParams({day,id:selectedNote}));if(version!==generation)return;html=detail.html;}
   // HTML is rendered and sanitized on the local server. All UI labels use textContent.
   if(contentHTML!==html){$('content').innerHTML=html;renderMath($('content'));contentHTML=html;}
   $('view-label').textContent=selected?'DETAILED READING':selectedNote?'INDEPENDENT NOTE':'DAILY OVERVIEW';$('back').hidden=!selected&&!selectedNote;
   drawList();drawReview();drawPaperLibraries();drawFeedback();decorateContent();if(changed)window.scrollTo({top:0,behavior:'instant'});
+}
+function drawPaperProgress(progress){
+  const box=$('paper-progress'),bar=$('paper-progress-bar');
+  box.hidden=!progress||!['queued','running','incomplete'].includes(progress.status);
+  if(box.hidden)return;
+  const labels={queued:'Awaiting analysis',loading:'Loading paper',preparing:'Preparing pages',reading:'Reading pages',assessing:'Assessing evidence',writing:'Writing analysis',saving:'Saving analysis'};
+  const stopped=progress.status==='incomplete';
+  $('paper-progress-label').textContent=stopped?'Analysis interrupted — retry to continue':labels[progress.stage]||'Analyzing paper';
+  box.classList.toggle('interrupted',stopped);
+  const total=Number(progress.total)||0,done=Math.min(total,Math.max(0,Number(progress.completed)||0));
+  if(total){bar.max=total;bar.value=done;}
+  else if(stopped||progress.status==='queued'){bar.max=1;bar.value=0;}
+  else bar.removeAttribute('value');
+  $('paper-progress-count').textContent=total?`${done} / ${total} steps`:'';
+  const pages=progress.pages_total?`${progress.pages_read||0} / ${progress.pages_total} pages read · `:'';
+  const remaining=total?`${total-done} ${total-done===1?'step':'steps'} remaining. `:'';
+  $('paper-progress-detail').textContent=stopped?(progress.message||'The previous result is preserved. Retry analysis to continue.'):
+    progress.status==='queued'?'Waiting to start.':`${pages}${remaining}Page batches, assessment, writing, saving — not a time estimate.`;
 }
 function draftKey(key){return `paper-analysis-draft:${key}`;}
 function setPaperChatLayout(open){
@@ -473,7 +552,7 @@ async function review(p,action){
   const sync=$('sync-feedback')?.checked||false;
   if(action==='discard'&&!confirm(`Discard “${p.title}” from every day? Generated notes, figures, caches and any saved PDF will be removed. Personal annotations are preserved.`))return;
   busy=true;drawReview();
-  notice(action==='keep'?'Saving the PDF to your library…':'Saving your review…');
+  notice(action==='discard'?'Stopping any active analysis before discarding…':action==='keep'?'Saving the PDF to your library…':'Saving your review…');
   try{const result=await api('/api/review',{key:p.key,action,sync_feedback:sync});notice(result.feedback?.status==='failed'?`Local review saved. ${result.feedback.error}`:action==='discard'?'Paper discarded. Local assets and generated summaries removed.':action==='keep'?'PDF saved to library. Summary kept.':'Summary kept.',result.feedback?.status==='failed');if(action==='discard')route(day);}
   catch(e){notice(e.message,true);}finally{busy=false;await load();}
 }
@@ -509,7 +588,7 @@ $('favourite-search').oninput=drawFavourites;
 $('search').oninput=drawList;
 $('refresh').onclick=()=>load().catch(e=>notice(e.message,true));
 $('remove-empty-days').onclick=async()=>{
-  if(removingEmptyDays||busy||job.status==='running'||!emptyPastDays.length)return;
+  if(removingEmptyDays||busy||!emptyPastDays.length)return;
   removingEmptyDays=true;++generation;drawDays();
   try{
     const result=await api('/api/days/remove-empty',{});

@@ -13,8 +13,19 @@
 <body>
   <header class="masthead">
     <div class="brand"><img class="brand-mark" src="/favicon.svg" width="44" height="44" alt="" aria-hidden="true"><div><span class="eyebrow">SCHOLAR INBOX</span><h1>Reading room</h1></div></div>
-    <div class="header-actions"><span class="local"><i></i> Your local library</span><button id="open-favourites" class="outline" aria-pressed="false">☆ Favourites <span id="favourite-count">0</span></button><button id="refresh" class="quiet">↻ Refresh</button><button id="open-add" class="primary">+ Add from arXiv</button></div>
+    <div class="header-actions"><span class="local"><i></i> Your local library</span><button id="open-favourites" class="outline" aria-pressed="false">☆ Favourites <span id="favourite-count">0</span></button><button id="refresh" class="quiet">↻ Refresh</button><button id="open-add" class="primary">+ Add from arXiv</button><button id="open-codex-settings" class="outline" aria-haspopup="dialog">Codex settings</button></div>
   </header>
+  <dialog id="codex-dialog" aria-labelledby="codex-title">
+    <div class="dialog-head"><h2 id="codex-title">Codex settings</h2><button type="button" id="close-codex-settings" class="quiet" aria-label="Close Codex settings">✕</button></div>
+    <p>Choose the model and reasoning effort for the next paper analysis or discussion.</p>
+    <form id="codex-settings-form">
+      <label>Model<select id="codex-model"></select></label>
+      <label>Reasoning effort<select id="codex-effort"></select></label>
+      <p id="codex-catalog-status" class="hint" role="status"></p>
+      <p id="codex-settings-error" role="alert" hidden></p>
+      <button id="save-codex-settings" class="primary" disabled>Save settings</button>
+    </form>
+  </dialog>
   <div id="title-search" class="title-search" role="search" aria-label="Search all reading days">
     <form id="title-search-form" class="title-search-field" autocomplete="off">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>
@@ -67,7 +78,14 @@
         <p id="paper-analysis-status" class="hint" role="status"></p>
       </section>
       <div id="reader-body" class="reader-body">
-        <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
+        <div class="reader-document">
+          <div id="paper-progress" class="paper-progress" hidden>
+            <div class="progress-caption"><span id="paper-progress-label" role="status"></span><span id="paper-progress-count"></span></div>
+            <progress id="paper-progress-bar" max="1" aria-labelledby="paper-progress-label" aria-describedby="paper-progress-detail"></progress>
+            <p id="paper-progress-detail"></p>
+          </div>
+          <article id="content" class="markdown"><h1>Your reading room is ready.</h1><p>Loading your daily notes…</p></article>
+        </div>
         <section id="paper-chat" class="paper-chat" aria-labelledby="paper-chat-title" hidden>
           <div class="dialog-head"><span class="eyebrow">PAPER DISCUSSION</span><button id="close-paper-chat" class="quiet" aria-label="Close paper discussion">✕</button></div>
           <h2 id="paper-chat-title">Discuss this paper with Codex</h2>

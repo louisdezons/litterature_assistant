@@ -9,13 +9,15 @@ from zoneinfo import ZoneInfo
 import pymupdf
 
 from .agent import ANALYSIS_VERSION, CallBudget, make_agent, preview_papers, read_paper
+from .analysis_progress import AnalysisProgress
+from .cancellation import AnalysisCancelled, analysis_lock, cancellable_analysis, check_cancelled
 from .state import apply_discards, load_state, save_state
 from .core import PipelineError, digest, load_json, run_lock, save_json, update_note
 from .documents import crop_visual, extract, fetch_pdf
 from .digests import is_collection_day, reconcile_calendar, replace_digest
 from .scholar import cli_json, ensure_session, normalize_digest
 from .notes import daily_notes
-from .review import saved_pdf, purge_discarded
+from .review import saved_pdf, purge_discarded, process_discard_requests
 
 
 PROMPT_VERSION = "2026-09-24-v1"
@@ -34,18 +36,27 @@ def thesis_context(cfg):
 
 def run(cfg: dict, end: date, *, fixture: Path | None = None, collect_only=False,
         reanalyze=False, agent=None, collect=True, only_day=None) -> dict:
-    with run_lock(cfg["data_dir"]):
-        return _run(cfg, end, fixture=fixture, collect_only=collect_only,
-                    reanalyze=reanalyze, agent=agent, collect=collect, only_day=only_day)
+    with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+        agent = agent or make_agent(cfg)
+        resume = {"attempted": set(), "finished": set(), "errors": [], "preview_errors": []}
+        while True:
+            process_discard_requests(cfg)
+            try:
+                with cancellable_analysis(cfg):
+                    return _run(cfg, end, fixture=fixture, collect_only=collect_only,
+                                reanalyze=reanalyze, agent=agent, collect=collect, only_day=only_day, resume=resume)
+            except AnalysisCancelled:
+                # Resume from saved results/caches without collecting the digest again.
+                collect = collect and not resume.get("collected", False)
 
 
-def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, only_day=None):
+def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, only_day=None, resume):
     state_path = cfg["data_dir"] / "state.json"
     state = load_state(state_path, {"papers": {}, "digests": {}, "last_collection": None})
     reconcile_calendar(cfg, state)
     if only_day and only_day not in state["digests"]:
         raise PipelineError("No saved digest for the selected day. Add a paper or collect the day first.")
-    errors = []
+    errors = resume["errors"]
     purge_discarded(cfg, state)
     if not collect:
         dates = []
@@ -85,11 +96,12 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
     if not errors and not fixture and collect:
         previous = state["last_collection"] or end.isoformat()
         state["last_collection"] = max(previous, end.isoformat())
+    resume["collected"] = True
+    save_state(state_path, state)
     agent = agent or make_agent(cfg)
     thesis = thesis_context(cfg)
-    processed = 0
     reached_budget = False
-    preview_errors = []
+    preview_errors = resume["preview_errors"]
     if not collect_only:
         # Publish useful, explicitly provisional descriptions before lengthy PDF reading.
         for day in sorted(state["digests"], reverse=True):
@@ -106,6 +118,8 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
             try:
                 for key, preview in preview_papers(agent, papers, thesis, cfg["language"]).items():
                     state["papers"][key]["preview"] = preview
+            except AnalysisCancelled:
+                raise
             except CallBudget:
                 reached_budget = True
                 break
@@ -114,8 +128,11 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
             save_state(state_path, state)
             daily_notes(cfg, state)
     for key in reading_order(state):
+        check_cancelled()
         apply_discards(state_path, state)
         record = state["papers"][key]
+        if key in resume["finished"]:
+            continue
         if record["status"] == "discarded" or (only_day and key not in state["digests"].get(only_day, [])):
             continue
         if record["status"] == "complete" and record.get("result", {}).get("analysis_version") == ANALYSIS_VERSION and not reanalyze:
@@ -124,40 +141,58 @@ def _run(cfg, end, *, fixture, collect_only, reanalyze, agent, collect=True, onl
         if collect_only:
             continue
         limit = cfg["max_papers_per_run"]
-        if reached_budget or (limit and processed >= limit):
+        if reached_budget or (limit and len(resume["attempted"]) >= limit and key not in resume["attempted"]):
             continue
-        processed += 1
+        resume["attempted"].add(key)
         paper = record["paper"]
         folder = cfg["data_dir"] / "papers" / key
+        progress = AnalysisProgress(cfg, key)
         try:
             local_pdf = saved_pdf(cfg, key)
             pdf = local_pdf.read_bytes() if local_pdf else fetch_pdf(paper["pdf_url"], None, cfg)
+            progress.update(stage="preparing")
             pages = extract(pdf, folder / "pages", cfg["max_pdf_pages"])
             fingerprint = digest({"pdf": hashlib.sha256(pdf).hexdigest(), "thesis": thesis,
+                                  **({"codex_selection": agent.selection} if getattr(agent, "selection", {}).get("model") else {}),
                                   "agent": cfg["agent"], "language": cfg["language"], "prompt": PROMPT_VERSION})[:24]
-            result = read_paper(agent, paper, pages, folder, thesis, fingerprint, cfg["language"])
+            result = read_paper(agent, paper, pages, folder, thesis, fingerprint, cfg["language"],
+                                progress=progress.update)
             (folder / "visuals").mkdir(exist_ok=True)
             for visual in result["visuals"]:
                 crop_visual(pdf, visual, folder / "visuals" / f"{visual['id']}.png")
+            check_cancelled()
             record.update(status="complete", result=result, fingerprint=fingerprint)
             record.pop("error", None)
+        except AnalysisCancelled:
+            raise
         except CallBudget as error:
+            progress.fail(str(error))
             record.update(status="pending", error=str(error))
             reached_budget = True
         except PipelineError as error:
+            progress.fail(str(error))
             record.update(status="pending", error=str(error))
         except Exception as error:
             # Do not swallow per-paper failures, but continue the remaining papers.
             record.update(status="pending", error=f"Processing failed ({type(error).__name__}); retry or inspect this paper locally.")
-        save_state(state_path, state)
-        # Publish each completed/pending result immediately, even if a later paper fails.
-        daily_notes(cfg, state)
+            progress.fail(record["error"])
+        try:
+            save_state(state_path, state)
+            # Publish each completed/pending result immediately, even if a later paper fails.
+            daily_notes(cfg, state)
+        except Exception:
+            if progress.path.exists():
+                progress.fail("Could not save the analysis. Check local file access and retry.")
+            raise
+        resume["finished"].add(key)
+        if record["status"] == "complete" and progress.path.exists():
+            progress.finish()
     save_state(state_path, state)
     daily_notes(cfg, state)
     active = [state["papers"][key] for key in reading_order(state)]
     pending = sum(r["status"] not in ("complete", "discarded") for r in active)
     discarded = sum(r["status"] == "discarded" for r in active)
-    report = {"date": end.isoformat(), "papers_known": len(state["papers"]), "papers_attempted": processed,
+    report = {"date": end.isoformat(), "papers_known": len(state["papers"]), "papers_attempted": len(resume["attempted"]),
               "papers_active": len(active), "complete": len(active) - pending - discarded, "pending": pending, "discarded": discarded,
               "agent_calls": agent.calls, "collection_errors": errors, "budget_reached": reached_budget,
               "preview_errors": preview_errors,

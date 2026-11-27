@@ -4,7 +4,7 @@ body{margin:0;background:var(--paper);color:var(--ink)}
 button,input{font:inherit}
 input{color:inherit}
 button{cursor:pointer;border:0;border-radius:12px;padding:11px 15px;color:inherit;transition:background .18s ease,box-shadow .18s ease,border-color .18s ease}
-button:disabled{cursor:wait;opacity:.5}
+button:disabled{cursor:not-allowed;opacity:.5}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #6b9ed1;outline-offset:3px}
 button:hover{filter:brightness(.96)}
 .primary{background:var(--accent);color:white}
@@ -95,7 +95,7 @@ dialog label:not(.check){display:block;font-size:.8rem;font-weight:600;margin:23
 dialog input:not([type=checkbox]){display:block;width:100%;border:1px solid #cad9e9;padding:12px;margin-top:9px;border-radius:10px;background:white;font-weight:400}
 dialog .check{font-size:.8rem;margin:22px 0}
 dialog .primary{width:100%;margin-top:8px}
-#add-error{color:var(--red)}
+#add-error,#codex-settings-error{color:var(--red)}
 .empty{color:var(--muted);font-size:.85rem;padding:15px 10px;line-height:1.7}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 [hidden]{display:none!important}
@@ -287,7 +287,17 @@ span.library-paper{color:var(--muted)}
 main{container-type:inline-size}
 main.paper-chat-open{max-width:none}
 .reader-body.with-chat{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,400px);gap:28px;align-items:start}
-.reader-body>#content{min-width:0}
+.reader-document{min-width:0}
+.paper-progress{margin:12px 0 18px;font-size:.78rem;color:var(--muted)}
+.progress-caption{display:flex;justify-content:space-between;gap:12px;margin-bottom:6px}
+#paper-progress-label{color:var(--accent);font-weight:600}
+#paper-progress-count{white-space:nowrap;font-variant-numeric:tabular-nums}
+.paper-progress progress{display:block;width:100%;height:5px;border:0;border-radius:6px;overflow:hidden;background:var(--tint);accent-color:var(--accent)}
+.paper-progress progress::-webkit-progress-bar{background:var(--tint);border-radius:6px}
+.paper-progress progress::-webkit-progress-value{background:var(--accent);border-radius:6px}
+.paper-progress progress::-moz-progress-bar{background:var(--accent);border-radius:6px}
+.paper-progress p{margin:6px 0 0;line-height:1.5}
+.paper-progress.interrupted #paper-progress-label{color:var(--red)}
 .paper-chat{border:1px solid var(--line);border-radius:16px;background:white;padding:22px;margin:13px 0 30px;position:sticky;top:20px;max-height:calc(100vh - 40px);overflow:auto;min-width:0}
 .paper-chat h2{margin:10px 0}
 .paper-chat textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;font:inherit;line-height:1.6;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:8px;min-height:120px}

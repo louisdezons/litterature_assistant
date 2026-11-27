@@ -11,11 +11,14 @@ from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from .agent import CodexAgent, discuss_paper, read_paper, summarize_discussion
+from .analysis_progress import AnalysisProgress
+from .cancellation import AnalysisCancelled, analysis_lock, cancellable_analysis, check_cancelled
+from .codex_settings import REFRESH_SECONDS, refresh_catalog
 from .core import END, START, PipelineError, atomic_write, digest, load_json, note_with_generated, run_lock, save_json
 from .documents import crop_visual, extract, fetch_pdf
 from .notes import daily_summary, paper_note, safe_text
 from .pipeline import thesis_context
-from .review import owned_note, paper_folder, saved_pdf
+from .review import owned_note, paper_folder, saved_pdf, process_discard_requests
 from .state import load_state, save_state
 
 
@@ -204,6 +207,7 @@ def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=Non
             chat["addition"] = {"status": "queued", "message_id": message_id, "day": day}
         else:
             chat["analysis"] = {"status": "queued"}
+            AnalysisProgress(cfg, key, source="paper", request_id=request_id, queued=True)
         chat.update(status="queued", day=day, request_id=request_id, mode=mode)
         chat.pop("error", None)
         save_json(chat_path(cfg, key), chat)
@@ -252,8 +256,20 @@ def publish_analysis(cfg, state, key):
 
 
 def run_requested_analysis(cfg, key, agent=None):
-    with run_lock(cfg["data_dir"]):
-        return _run_requested_analysis(cfg, key, agent)
+    """Claim under the pipeline lock; never analyze any other paper."""
+    with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+        while True:
+            process_discard_requests(cfg)
+            try:
+                with cancellable_analysis(cfg):
+                    return _run_requested_analysis(cfg, key, agent)
+            except AnalysisCancelled:
+                # Requeue before cleanup; a discarded paper's chat will then be removed.
+                path = chat_path(cfg, key)
+                chat = load_json(path, {})
+                if chat.get("status") == "running":
+                    chat["status"] = "queued"
+                    save_json(path, chat)
 
 
 def _run_requested_analysis(cfg, key, agent=None):
@@ -270,6 +286,7 @@ def _run_requested_analysis(cfg, key, agent=None):
     save_json(path, chat)
     created_visuals = []
     published = False
+    progress = AnalysisProgress(cfg, key, source="paper", request_id=chat["request_id"]) if mode == "analyze" else None
     try:
         state, note = paper_context(cfg, chat["day"], key)
         record = state["papers"][key]
@@ -281,6 +298,7 @@ def _run_requested_analysis(cfg, key, agent=None):
                 question, answer, history = selected_exchange(chat, message_id)
                 paragraph = summarize_discussion(agent, record["paper"]["title"], question,
                                                  answer, history, cfg["language"])
+                check_cancelled()
                 _, note = paper_context(cfg, chat["day"], key)
                 append_discussion_paragraph(note, message_id, paragraph)
                 chat["addition"]["paragraph"] = paragraph
@@ -288,6 +306,8 @@ def _run_requested_analysis(cfg, key, agent=None):
         else:
             local = saved_pdf(cfg, key)
             pdf = local.read_bytes() if local else fetch_pdf(record["paper"]["pdf_url"], None, cfg)
+            if progress:
+                progress.update(stage="preparing")
             pages = extract(pdf, folder / "pages", cfg["max_pdf_pages"])
             if mode == "discuss":
                 reply = discuss_paper(agent, record["paper"], pages, thesis_context(cfg), cfg["language"], chat["messages"])
@@ -297,7 +317,7 @@ def _run_requested_analysis(cfg, key, agent=None):
                 # A fresh cache reruns page reading, relevance, exploration, quality and synthesis.
                 fingerprint = hashlib.sha256((chat["request_id"] + hashlib.sha256(pdf).hexdigest()).encode()).hexdigest()[:24]
                 result = read_paper(agent, record["paper"], pages, folder,
-                                    thesis_context(cfg), fingerprint, cfg["language"])
+                                    thesis_context(cfg), fingerprint, cfg["language"], progress=progress.update)
                 (folder / "visuals").mkdir(exist_ok=True)
                 for index, visual in enumerate(result["visuals"]):
                     # Immutable IDs keep the old digest's figures usable until publication succeeds.
@@ -308,20 +328,26 @@ def _run_requested_analysis(cfg, key, agent=None):
                 result["selected_visuals"] = [v["id"] for v in result["visuals"]]
                 record.update(status="complete", result=result, fingerprint=fingerprint)
                 record.pop("error", None)
+                check_cancelled()
                 publish_analysis(cfg, state, key)
                 published = True
+                progress.finish()
                 chat["analysis"] = {"status": "complete"}
         chat["status"] = "complete"
+    except AnalysisCancelled:
+        raise
     except Exception as error:
         chat["status"] = "incomplete"
         chat["error"] = str(error) if isinstance(error, PipelineError) else "Paper analysis failed. Check local file access and retry."
         if mode == "analyze":
             chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
+            progress.fail(chat["error"])
         elif mode == "add":
             chat["addition"].update(status="incomplete", error=chat["error"])
         if not published:
             for target in created_visuals:
                 target.unlink(missing_ok=True)
+    check_cancelled()
     save_json(path, chat)
     save_json(cfg["data_dir"] / "paper-analysis-job.json",
               {"status": chat["status"], "day": chat["day"], "key": key, "mode": mode,
@@ -345,6 +371,11 @@ def analysis_worker(cfg):
                 save_json(worker_dir / "heartbeat.json", {"time": time.time(), "version": WORKER_VERSION})
                 stopped.wait(5)
 
+        def publish_models():
+            while not stopped.is_set():
+                success = refresh_catalog(cfg, executable)
+                stopped.wait(REFRESH_SECONDS if success else 60)
+
         def recover_interrupted():
             # A previous worker may have exited during a reading. Preserve the prompt and allow retry.
             with run_lock(cfg["data_dir"]):
@@ -361,6 +392,7 @@ def analysis_worker(cfg):
                                   {"status": "incomplete", "message": chat["error"]})
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
+        threading.Thread(target=publish_models, daemon=True).start()
         print("Paper analysis worker ready. Keep this window open while using the reader.", flush=True)
         recovery_pending = True
         try:

@@ -102,12 +102,18 @@ def test_remove_empty_days_keeps_papers_notes_today_and_future(cfg):
     assert set(reading_days(cfg)) == {'2026-10-01', '2026-10-02', dates[1], dates[3], dates[4]}
 
 
-def test_remove_empty_days_respects_run_lock(cfg):
-    seed(cfg, pdf=False)
+def test_remove_empty_days_works_during_analysis_without_modifying_papers(cfg):
+    state, key = seed(cfg, pdf=False)
+    state['digests']['2000-01-01'] = []
+    save_json(cfg['data_dir'] / 'state.json', state)
     with run_lock(cfg['data_dir']):
-        with pytest.raises(PipelineError, match='already active'):
-            remove_empty_days(cfg)
-    assert not (cfg['data_dir'] / 'removed-empty-days.json').exists()
+        assert remove_empty_days(cfg) == {'removed': ['2000-01-01']}
+        assert '2000-01-01' not in reading_days(cfg)
+        assert load_json(cfg['data_dir'] / 'state.json') == state
+        # New papers restore visibility even while analysis still holds its lock.
+        state['digests']['2000-01-01'] = [key]
+        save_json(cfg['data_dir'] / 'state.json', state)
+        assert '2000-01-01' in reading_days(cfg)
 
 
 def test_remove_empty_days_endpoint_rechecks_contents_and_requires_token(cfg):
@@ -129,7 +135,8 @@ def test_remove_empty_days_endpoint_rechecks_contents_and_requires_token(cfg):
                 assert response.status_code == 200 and response.json() == {'removed': []}
                 state['digests']['2000-01-01'] = []
                 save_json(cfg['data_dir'] / 'state.json', state)
-                response = client.post('/api/days/remove-empty', json={}, headers=headers)
+                with run_lock(cfg['data_dir']):
+                    response = client.post('/api/days/remove-empty', json={}, headers=headers)
                 assert response.status_code == 200 and response.json() == {'removed': ['2000-01-01']}
                 assert '2000-01-01' not in client.get('/api/days').json()['days']
                 assert '2000-01-01' in load_json(cfg['data_dir'] / 'state.json')['digests']

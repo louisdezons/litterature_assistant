@@ -7,6 +7,7 @@ import time
 import httpx
 import pymupdf
 
+from .cancellation import check_cancelled
 from .core import PipelineError, save_json
 
 
@@ -30,6 +31,7 @@ def fetch_pdf(url: str, destination: Path | None, cfg: dict) -> bytes:
                 current = url
                 retry = False
                 for _ in range(8):
+                    check_cancelled()
                     if not permitted_url(current, cfg["pdf_hosts"]):
                         raise PipelineError("PDF host is outside configured pdf_hosts; add it or attach a local PDF.")
                     with client.stream("GET", current) as response:
@@ -43,6 +45,7 @@ def fetch_pdf(url: str, destination: Path | None, cfg: dict) -> bytes:
                             raise PipelineError(f"PDF download returned HTTP {response.status_code}; attach a local PDF if available.")
                         content = bytearray()
                         for chunk in response.iter_bytes():
+                            check_cancelled()
                             if len(content) + len(chunk) > max_bytes:
                                 raise PipelineError("PDF exceeds max_pdf_mb; left pending.")
                             content.extend(chunk)
@@ -82,6 +85,7 @@ def extract(pdf: Path | bytes, folder: Path, max_pages: int) -> list[dict]:
         if len(doc) > max_pages:
             raise PipelineError(f"PDF has {len(doc)} pages; exceeds max_pdf_pages={max_pages}. No partial reading claimed.")
         for index, page in enumerate(doc):
+            check_cancelled()
             image = folder / f"page-{index + 1:03d}.png"
             page.get_pixmap(dpi=120, alpha=False).save(image)
             pages.append({"page": index + 1, "text": page.get_text(sort=True), "image": str(image)})
