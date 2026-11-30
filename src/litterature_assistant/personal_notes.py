@@ -8,7 +8,7 @@ from urllib.parse import quote
 from markdown_it import MarkdownIt
 
 from .state import load_state
-from .core import START, END, PipelineError, atomic_write, digest, load_json, run_lock, save_json
+from .core import runtime_dir, START, END, PipelineError, atomic_write, digest, load_json, run_lock, save_json
 from .review import library_pdf, owned_note, saved_pdf
 
 PERSONAL_START = "<!-- litterature-assistant:personal-notes:start -->"
@@ -158,7 +158,7 @@ def link_arxiv(cfg, day, identifier, link, download=False):
         raise PipelineError("Invalid PDF download option.")
     find_note(cfg, day, identifier)  # Check membership before making a network request.
     paper = fetch_metadata(link)
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         note = find_note(cfg, day, identifier)  # Revalidate after the network request.
         state = load_state(cfg["data_dir"] / "state.json", {"papers": {}})
         if state["papers"].get(paper["key"], {}).get("status") == "discarded":
@@ -196,7 +196,7 @@ def _save_pdf(cfg, paper, fetch):
 
 def download_pdf(cfg, day, identifier):
     from .documents import fetch_pdf
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         note = find_note(cfg, day, identifier)
         paper = note.get("paper")
         if not paper:

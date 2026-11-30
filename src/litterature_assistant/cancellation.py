@@ -28,6 +28,8 @@ def cancellable_analysis(cfg):
 
 
 def check_cancelled():
+    from .coordination import check_ownership
+    check_ownership()
     data = _active_data.get()
     if data is not None and any((data / "discard-requests").glob("*.json")):
         raise AnalysisCancelled("Analysis stopped for a discard request.")

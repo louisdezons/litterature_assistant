@@ -400,6 +400,7 @@ The repository-root `Dockerfile` builds `scholar-reader:local`. The accompanying
 `compose.yaml` reads host paths from a private `.env` file. Copy `.env.example` to
 `.env`, then set `SCHOLAR_PROJECT_DIR` to this repository’s absolute path and
 `SCHOLAR_VAULT_DIR` to the exact absolute `vault_dir` in your private `config.toml`.
+Set `SCHOLAR_UID` and `SCHOLAR_GID` to the output of `id -u` and `id -g` on this computer. The container runs as that user so its writes are not root-owned.
 The same paths are mounted inside Docker so existing reading caches remain valid.
 These folders stay on the Mac; credentials and reading data are excluded from the image.
 Review actions and favourites update those same local folders.
@@ -418,9 +419,10 @@ The container starts automatically when Docker Desktop starts and restarts if it
 restart Docker Desktop. Starting it again reuses the same data and port.
 The published port is accessible only from this Mac.
 
-This container supports browsing and review. Day-wide AI analysis still needs the Mac's
-authenticated reading-agent CLI (Codex or OpenCode); the configured macOS executable is
-unavailable inside the Linux container. Per-paper Codex chat uses a Mac worker: double-click
+This container supports browsing and review. **Analyze this day on this computer**
+queues the selected day for this computer’s native worker, using its configured reading
+backend (Codex or OpenCode). Completed current analyses are reused; pending papers are
+processed without collecting a new digest. Per-paper chat uses Codex. Double-click
 **Analysis Worker.command** (or run `./run.sh analysis-worker`) and leave it running while
 using the Docker reader. To keep the worker available without an open Terminal window,
 install its Mac background service once from this repository:
@@ -439,10 +441,74 @@ launchctl bootout "gui/$(id -u)/org.scholar-inbox.analysis-worker"
 rm "$HOME/Library/LaunchAgents/org.scholar-inbox.analysis-worker.plist"
 ```
 
-The worker reads requests from the existing shared data directory;
-no extra network port or credentials in Docker are needed. The native Mac reader starts
-its own worker on the first paper-chat request if no worker is already running.
+The worker and Docker reader share machine-local `runtime_dir` (default `.runtime/`
+in the checkout). Keep it outside the synced vault. Each computer has its own persistent
+ID, day queue, worker heartbeat and model catalog; a peer cannot consume its requests.
+The native reader starts a worker on the first analysis request when the CLI is available.
+After upgrading from the old data-directory queue, restart both reader and worker.
+Previously queued requests must be retried on the intended computer.
 To rebuild after code changes, run `docker compose up -d --build` from this repository.
+
+#### Two-computer analysis coordination
+
+A Nextcloud desktop sync folder is not a distributed lock. Before enabling agents on
+both computers, update and restart **all** readers, workers and scheduled processes.
+Use the same dedicated WebDAV coordination folder on both computers, **outside the
+Nextcloud desktop sync selection**. For example, keep `Scholar-analysis-coordination`
+next to the synced vault on the server, not inside it. Only this application should
+create/delete its `analysis-lock` directory.
+
+Create an app password in Nextcloud’s personal security settings, then on **each**
+computer run:
+
+```sh
+./run.sh configure-coordination \
+  --url 'https://YOUR-SERVER/remote.php/dav/files/YOUR-USER/Scholar-analysis-coordination' \
+  --username YOUR-USER
+```
+
+The command prompts without echoing the password, validates/creates the coordination
+folder, and saves the credential in private `config.toml` with permissions `600`.
+It preserves the other configuration, including the notes connection. A synced
+`data/analysis-coordination.json` marker requires the same endpoint on upgraded peers;
+it contains no password. An environment variable `NEXTCLOUD_APP_PASSWORD` can override
+the stored credential. Keep configuration, credentials and `.runtime/` local.
+
+Every daily run (including CLI/scheduler runs), per-paper analysis and discussion takes
+one **library-wide server reservation**, because different days can reference the same
+paper and update the same state file. Atomic WebDAV `MKCOL` allows only one reservation.
+A competing computer is refused; the button does not forcibly take over an active run.
+Requests run only on the computer whose reading room received the click. When using a
+remote browser, this means the reading-room host, not the browser’s hardware.
+
+The worker checks ownership while running Codex and before publishing JSON/Markdown.
+On connection/ownership failure, it stops publishing further results. Completed results
+already published while it held the reservation remain. The reservation **never expires
+or changes owner automatically**. If a process crashes or loses connectivity, other
+computers remain blocked. On the original computer, after stopping its active analysis
+and restoring connectivity, run:
+
+```sh
+./run.sh recover-analysis-lock
+```
+
+Recovery requires the local receipt and matching server owner token, and refuses while
+a local analysis still holds its lock. It cannot remove a peer’s reservation. If a
+network failure happened between creating the lock folder and saving its owner token,
+automatic recovery deliberately refuses: stop agents on both computers, verify no run
+remains, then remove the abandoned `analysis-lock` folder in Nextcloud and retry recovery.
+Never delete an active server lock or copy `.runtime/` to another computer.
+
+This excludes concurrent **agent runs**, not all Nextcloud edits. Wait for Nextcloud to
+finish uploading on the previous computer and downloading on the next before starting
+there. The reservation does not make the asynchronously synced paper list transactional
+or merge simultaneous manual edits. Saved PDFs and notes remain readable without
+Nextcloud; analysis requires the server. Keep one daily scheduler enabled to avoid
+redundant automatic collection. Moving an existing library into the vault is a separate,
+stopped-services migration; do not copy live runtime queues along with it.
+
+WebDAV authentication and operations:
+[Nextcloud developer documentation](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/WebDAV/basic.html).
 
 #### Model catalog and weekly CLI upgrades
 

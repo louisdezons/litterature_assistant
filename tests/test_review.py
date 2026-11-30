@@ -169,7 +169,7 @@ def test_feedback_failure_preserves_decision_and_can_retry_after_discard(cfg, mo
 
 def test_review_and_pipeline_share_lock(cfg):
     _, key = seed(cfg)
-    with run_lock(cfg['data_dir']):
+    with run_lock(cfg['runtime_dir']):
         with pytest.raises(PipelineError, match='already active'):
             decide(cfg, key, 'discard')
     assert load_json(cfg['data_dir'] / 'state.json')['papers'][key]['status'] == 'queued'

@@ -6,6 +6,7 @@ services:
     container_name: scholar-reader
     restart: always
     init: true
+    user: "${SCHOLAR_UID:?Set SCHOLAR_UID to id -u in .env}:${SCHOLAR_GID:?Set SCHOLAR_GID to id -g in .env}"
     command: ["--config", "${SCHOLAR_PROJECT_DIR:?Set SCHOLAR_PROJECT_DIR in .env}/config.toml", "browse", "--host", "0.0.0.0", "--port", "8767", "--no-open"]
     ports:
       - "127.0.0.1:8767:8767"

@@ -3,7 +3,7 @@ import json
 import subprocess
 import time
 
-from .core import PipelineError, load_json, save_json
+from .core import runtime_dir, PipelineError, load_json, save_json
 
 
 REFRESH_SECONDS = 3600
@@ -14,7 +14,7 @@ def preferences(cfg):
 
 
 def catalog(cfg):
-    return load_json(cfg["data_dir"] / "analysis-worker" / "codex-models.json",
+    return load_json(runtime_dir(cfg) / "analysis-worker" / "codex-models.json",
                      {"models": [], "updated": 0, "version": ""})
 
 
@@ -33,7 +33,7 @@ def refresh_catalog(cfg, executable):
                            "efforts": [level["effort"] for level in item["supported_reasoning_levels"]]})
         if not models:
             return False
-        save_json(cfg["data_dir"] / "analysis-worker" / "codex-models.json",
+        save_json(runtime_dir(cfg) / "analysis-worker" / "codex-models.json",
                   {"updated": time.time(), "version": version, "models": models})
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False

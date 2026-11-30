@@ -12,7 +12,8 @@ from .agent import ANALYSIS_VERSION, CallBudget, make_agent, preview_papers, rea
 from .analysis_progress import AnalysisProgress
 from .cancellation import AnalysisCancelled, analysis_lock, cancellable_analysis, check_cancelled
 from .state import apply_discards, load_state, save_state
-from .core import PipelineError, digest, load_json, run_lock, save_json, update_note
+from .core import runtime_dir, PipelineError, digest, load_json, run_lock, save_json, update_note
+from .coordination import analysis_guard
 from .documents import crop_visual, extract, fetch_pdf
 from .digests import is_collection_day, reconcile_calendar, replace_digest
 from .scholar import cli_json, ensure_session, normalize_digest
@@ -36,7 +37,7 @@ def thesis_context(cfg):
 
 def run(cfg: dict, end: date, *, fixture: Path | None = None, collect_only=False,
         reanalyze=False, agent=None, collect=True, only_day=None) -> dict:
-    with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+    with analysis_lock(runtime_dir(cfg)), run_lock(runtime_dir(cfg)), analysis_guard(cfg):
         agent = agent or make_agent(cfg)
         resume = {"attempted": set(), "finished": set(), "errors": [], "preview_errors": []}
         while True:

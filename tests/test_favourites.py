@@ -17,7 +17,7 @@ from test_review import seed
 def test_persistent_shared_star_and_independent_pipeline_lock(cfg):
     state, key = seed(cfg, pdf=False)
     original = (cfg['data_dir'] / 'state.json').read_bytes()
-    with run_lock(cfg['data_dir']):
+    with run_lock(cfg['runtime_dir']):
         result = set_favourite(cfg, 'paper:' + key, True)
     assert result['favourite'] and len(result['favourites']) == 1
     set_favourite(cfg, 'paper:' + key, True)

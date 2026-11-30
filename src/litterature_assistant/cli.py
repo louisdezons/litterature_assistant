@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pymupdf
 
 from .state import load_state, save_state
-from .core import PipelineError, load_config, load_json, run_lock
+from .core import runtime_dir, PipelineError, load_config, load_json, run_lock
 from .pipeline import reading_order, run
 from .notes import daily_notes, migrate_flat_layout
 from .scholar import cli_json, login, normalize_digest, password_login
@@ -33,6 +33,10 @@ def main():
     work.add_argument("--digest-json", type=Path, help="Import a saved raw CLI digest instead of contacting Scholar Inbox")
     commands.add_parser("status", help="Show the last run and setup state")
     commands.add_parser("analysis-worker", help="Run the Mac Codex worker for per-paper analysis chat")
+    commands.add_parser("recover-analysis-lock", help="Release only this computer’s stopped Nextcloud analysis reservation")
+    coordination = commands.add_parser("configure-coordination", help="Set up Nextcloud agent exclusion with a hidden app-password prompt")
+    coordination.add_argument("--url", help="WebDAV URL of a dedicated coordination folder outside desktop sync")
+    coordination.add_argument("--username")
     commands.add_parser("pdf-opener", help="Open saved PDFs requested by the Docker reader in the Mac default app")
     commands.add_parser("scheduled-run", help="Run the latest due weekday digest once, with wake/login catch-up")
     browser = commands.add_parser("browse", help="Open the local browser app for daily reading and review")
@@ -54,7 +58,15 @@ def main():
     args = parser.parse_args()
     try:
         cfg = load_config(args.config)
-        if args.command == "scheduled-run":
+        if args.command == "configure-coordination":
+            from .coordination import configure_nextcloud
+            configure_nextcloud(cfg, url=args.url, username=args.username)
+            print("Nextcloud coordination configured. Restart the reader and analysis worker on this computer.")
+        elif args.command == "recover-analysis-lock":
+            from .coordination import recover_lock
+            recover_lock(cfg)
+            print("Released this computer’s stopped analysis reservation.")
+        elif args.command == "scheduled-run":
             from .scheduler import scheduled_run
             return scheduled_run(cfg)
         elif args.command == "pdf-opener":
@@ -131,7 +143,7 @@ def main():
                     "abstract_previews": sum(bool(r.get("preview")) and not r.get("result") for r in records)}
             print(json.dumps(report, indent=2))
         elif args.command == "render":
-            with run_lock(cfg["data_dir"]):
+            with run_lock(runtime_dir(cfg)):
                 state = load_state(cfg["data_dir"] / "state.json")
                 if state is None:
                     raise PipelineError("No saved digest yet. Collect a digest first.")
@@ -142,7 +154,7 @@ def main():
                 if backup:
                     print(f"Original notes backed up at {backup}")
         elif args.command == "attach":
-            with run_lock(cfg["data_dir"]):
+            with run_lock(runtime_dir(cfg)):
                 state_path = cfg["data_dir"] / "state.json"
                 state = load_state(state_path, {"papers": {}})
                 if args.paper_key not in state["papers"]:

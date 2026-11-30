@@ -7,6 +7,7 @@ import re
 import shutil
 
 from .cancellation import analysis_lock
+from .core import runtime_dir
 from .state import apply_discards, load_state, save_state
 from .core import END, START, PipelineError, atomic_write, load_json, run_lock, save_json
 from .documents import fetch_pdf
@@ -35,7 +36,7 @@ def change_arxiv_link(cfg, key, link):
     from .notes import daily_notes
     identifier = arxiv_id(link)
     paper_folder(cfg, key)
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         path = cfg["data_dir"] / "state.json"
         state = load_state(path, {"papers": {}, "digests": {}})
         record = state["papers"].get(key)
@@ -117,7 +118,7 @@ def purge_discarded(cfg, state):
 
 
 def decide(cfg, key, action, sync_feedback=False):
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         return _decide_locked(cfg, key, action, sync_feedback)
 
 
@@ -187,7 +188,7 @@ def _decide_locked(cfg, key, action, sync_feedback=False):
 
 def retry_feedback(cfg, key):
     from .scholar import rate_paper
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         path = cfg["data_dir"] / "state.json"
         state = load_state(path, {"papers": {}})
         record = state["papers"].get(key)
@@ -212,7 +213,7 @@ def process_discard_requests(cfg):
         data = load_json(request)
         try:
             result = _decide_locked(cfg, data["key"], "discard", data["sync_feedback"])
-            job_path = cfg["data_dir"] / "paper-analysis-job.json"
+            job_path = runtime_dir(cfg) / "paper-analysis-job.json"
             job = load_json(job_path, {})
             if job.get("key") == data["key"]:
                 save_json(job_path, {"status": "idle"})
@@ -237,7 +238,7 @@ def request_discard(cfg, key, sync_feedback=False):
     deadline = time.monotonic() + 60
     while True:
         try:
-            with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+            with analysis_lock(runtime_dir(cfg)), run_lock(runtime_dir(cfg)):
                 process_discard_requests(cfg)
         except PipelineError as error:
             if str(error) != "Another pipeline run is already active.":

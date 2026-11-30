@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,7 +26,7 @@ from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
 from .state import load_state
-from .core import START, END, PipelineError, digest, load_json, run_lock, save_json
+from .core import runtime_dir, START, END, PipelineError, digest, load_json, run_lock, save_json
 from .notes import daily_notes
 from .scoring import keywords, score
 from .review import decide, owned_note, paper_folder, retry_feedback, saved_pdf
@@ -50,7 +51,7 @@ def reading_days(cfg):
     # Discover edits immediately without waiting for a scheduled model run.
     discovered = discover_notes(cfg)
     try:
-        with run_lock(cfg["data_dir"]):
+        with run_lock(runtime_dir(cfg)):
             discovered = sync_personal_digests(cfg)
     except PipelineError as error:
         if "already active" not in str(error):
@@ -274,35 +275,25 @@ class ReviewServer(ThreadingHTTPServer):
         self.cfg = cfg
         self.token = secrets.token_urlsafe(32)
         self.job_lock = threading.Lock()
-        self.job = {"status": "idle"}
-        self.process = None
         self.worker_process = None
         super().__init__((host, port), Handler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
 
     def analyze(self, day):
-        if date.fromisoformat(day).isoformat() != day or day not in read_state(self.cfg)["digests"]:
-            raise PipelineError("Choose an existing day to analyze.")
+        from .day_analysis import enqueue_day
         with self.job_lock:
             if self.current_job()["status"] == "running":
-                raise PipelineError("An analysis is already active in this browser app.")
-            # Surface an external scheduler's active run before starting a job.
-            with run_lock(self.cfg["data_dir"]):
-                save_json(self.cfg["data_dir"] / "paper-analysis-job.json", {"status": "idle"})
-            self.job = {"status": "running", "day": day}
-            command = [sys.executable, "-m", "litterature_assistant.cli", "--config", str(self.cfg["config_path"]),
-                       "analyze", "--date", day]
-            try:
-                self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            except OSError:
-                self.job = {"status": "incomplete", "day": day, "message": "Analysis could not start. Retry when the local Python environment is available."}
-                raise
-            threading.Thread(target=self._finish_job, args=(self.process, day), daemon=True).start()
-            return self.job.copy()
+                raise PipelineError("An analysis is already active. Wait for it to finish.")
+            self.ensure_worker()
+            job = enqueue_day(self.cfg, day)
+            save_json(runtime_dir(self.cfg) / "paper-analysis-job.json", {"status": "idle"})
+            return job
 
     def current_job(self):
-        paper_job = analysis_job(self.cfg)
-        return self.job if self.job["status"] == "running" or paper_job["status"] == "idle" else paper_job
+        from .day_analysis import day_job
+        daily = day_job(self.cfg)
+        paper = analysis_job(self.cfg)
+        return daily if daily["status"] == "running" or paper["status"] == "idle" else paper
 
     def analyze_paper(self, day, key, prompt="", *, mode="analyze"):
         paper_context(self.cfg, day, key)
@@ -314,7 +305,7 @@ class ReviewServer(ThreadingHTTPServer):
             return enqueue_analysis(self.cfg, day, key, prompt, mode=mode)
 
     def ensure_worker(self):
-        if not worker_available(self.cfg) and codex_executable(self.cfg):
+        if not worker_available(self.cfg) and (codex_executable(self.cfg) or shutil.which(self.cfg["agent"]["executable"])):
             if not self.worker_process or self.worker_process.poll() is not None:
                 self.worker_process = subprocess.Popen(
                     [sys.executable, "-m", "litterature_assistant.cli", "--config",
@@ -327,24 +318,16 @@ class ReviewServer(ThreadingHTTPServer):
 
     def add_discussion(self, day, key, message_id):
         with self.job_lock:
-            if self.job["status"] == "running":
+            if self.current_job()["status"] == "running":
                 raise PipelineError("An analysis is already active. Wait for it to finish.")
             self.ensure_worker()
             return add_to_analysis(self.cfg, day, key, message_id)
 
-    def _finish_job(self, process, day):
-        process.communicate()
-        with self.job_lock:
-            self.job = {"status": "complete" if process.returncode == 0 else "incomplete", "day": day,
-                        "message": "Analysis finished." if process.returncode == 0 else "Some papers remain pending. Inspect their notes, then retry analysis."}
-
     def server_close(self):
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
         if self.worker_process and self.worker_process.poll() is None:
             os.killpg(self.worker_process.pid, signal.SIGTERM)
             self.worker_process.wait(timeout=5)
-            (self.cfg["data_dir"] / "analysis-worker" / "heartbeat.json").unlink(missing_ok=True)
+            (runtime_dir(self.cfg) / "analysis-worker" / "heartbeat.json").unlink(missing_ok=True)
         super().server_close()
 
 
@@ -547,7 +530,7 @@ def serve(cfg, port=8765, open_browser=True, host="127.0.0.1"):
             pass
         raise PipelineError(f"Port {port} is in use. Start with browse --port {port + 1}.") from None
     try:
-        with run_lock(cfg["data_dir"]):
+        with run_lock(runtime_dir(cfg)):
             daily_notes(cfg, read_state(cfg))
     except PipelineError as error:
         if "already active" not in str(error):

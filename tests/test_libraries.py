@@ -23,7 +23,7 @@ def test_multiple_categories_persist_with_relative_obsidian_links(cfg):
     original = (cfg['data_dir'] / 'state.json').read_bytes()
     first = create_library(cfg, 'Navigation')['id']
     second = create_library(cfg, 'Terrain & sensing')['id']
-    with run_lock(cfg['data_dir']):
+    with run_lock(cfg['runtime_dir']):
         set_libraries(cfg, 'paper:' + key, [first, second])
     set_libraries(cfg, 'paper:' + key, [first, second])
     libraries = library_data(cfg)['libraries']

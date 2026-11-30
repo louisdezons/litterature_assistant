@@ -82,7 +82,7 @@ def test_discard_running_day_stops_cli_before_cleanup_and_continues(cfg, monkeyp
     assert saved['papers'][other]['status'] == 'complete'
     assert saved['papers'][key]['status'] == 'discarded'
     assert not (cfg['data_dir'] / 'papers' / key).exists()
-    with run_lock(cfg['data_dir']):
+    with run_lock(cfg['runtime_dir']):
         pass
 
 
@@ -188,24 +188,24 @@ def test_cross_process_analysis_lease_recovers_after_crash(cfg):
     import subprocess
     from litterature_assistant.cancellation import analysis_lock
     from litterature_assistant.core import PipelineError
-    ready = cfg['data_dir'] / 'lease-ready'
+    ready = cfg['runtime_dir'] / 'lease-ready'
     script = ('from pathlib import Path; import time; '
               'from litterature_assistant.cancellation import analysis_lock; '
-              f'lock=analysis_lock(Path({str(cfg["data_dir"])!r})); '
+              f'lock=analysis_lock(Path({str(cfg["runtime_dir"])!r})); '
               f'lock.__enter__(); Path({str(ready)!r}).touch(); time.sleep(30)')
     env = dict(os.environ, PYTHONPATH=str(__import__('pathlib').Path(__file__).resolve().parents[1] / 'src'))
     process = subprocess.Popen([sys.executable, '-c', script], env=env)
     try:
         wait_for(ready)
         with pytest.raises(PipelineError, match='already active'):
-            with analysis_lock(cfg['data_dir']):
+            with analysis_lock(cfg['runtime_dir']):
                 pytest.fail('A second process acquired the active lease')
     finally:
         process.kill()
         process.wait()
-    with analysis_lock(cfg['data_dir']):
-        assert (cfg['data_dir'] / 'analysis-lease').exists()
-    assert not (cfg['data_dir'] / 'analysis-lease').exists()
+    with analysis_lock(cfg['runtime_dir']):
+        assert (cfg['runtime_dir'] / 'analysis-lease').exists()
+    assert not (cfg['runtime_dir'] / 'analysis-lease').exists()
 
 
 def test_discard_waits_for_analysis_even_without_shared_flock(cfg, monkeypatch):
@@ -230,11 +230,11 @@ def test_discard_waits_for_analysis_even_without_shared_flock(cfg, monkeypatch):
 def test_remote_lock_is_not_stolen_after_missed_heartbeat(cfg):
     from litterature_assistant.cancellation import analysis_lock
     from litterature_assistant.core import PipelineError
-    lock = cfg['data_dir'] / 'analysis-lease'
+    lock = cfg['runtime_dir'] / 'analysis-lease'
     owner = lock / 'remote.json'
     save_json(owner, {'host': 'another-machine', 'pid': 123})
     os.utime(owner, (0, 0))
     with pytest.raises(PipelineError, match='already active'):
-        with analysis_lock(cfg['data_dir']):
+        with analysis_lock(cfg['runtime_dir']):
             pytest.fail('A remote owner was assumed dead without stopping its CLI')
     assert owner.exists()

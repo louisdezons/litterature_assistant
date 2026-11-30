@@ -4,6 +4,7 @@
 /thesis-context.md
 /.secrets/
 /data/
+/.runtime/
 /logs/
 .env
 .env.*

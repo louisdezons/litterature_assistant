@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import time
 
-from .cancellation import run_codex
+from .cancellation import run_codex, check_cancelled
 from .codex_settings import catalog, preferences, validate_selection
-from .core import PipelineError, load_json, save_json
+from .core import PipelineError, load_json, runtime_dir, save_json
 from .scoring import score
 from .reading_protocol import load_protocol
 
@@ -95,7 +95,7 @@ class CodexAgent:
             overrides += ["--model", self.selection["model"]]
             if self.selection["effort"]:
                 overrides += ["-c", "model_reasoning_effort=" + json.dumps(self.selection["effort"])]
-        work = self.cfg["data_dir"] / "agent-work"
+        work = runtime_dir(self.cfg) / "agent-work"
         work.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             folder = Path(temporary)
@@ -202,6 +202,8 @@ class OpenCodeAgent:
         self.reloaded = False
 
     def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 60.0):
+        if method != "delete":
+            check_cancelled()
         command = [self.cfg["agent"]["executable"], "api", method, path]
         if body is not None:
             command += ["--data", json.dumps(body, ensure_ascii=False)]
@@ -210,6 +212,8 @@ class OpenCodeAgent:
                                     text=True, timeout=max(1.0, timeout))
         except (OSError, subprocess.TimeoutExpired):
             raise PipelineError("OpenCode could not run or timed out. Check the CLI and its background service.") from None
+        if method != "delete":
+            check_cancelled()
         payload, status, text = api_output(result.stdout)
         if (result.returncode or (status is not None and status >= 400)
                 or (isinstance(payload, dict) and payload.get("type") == "error")

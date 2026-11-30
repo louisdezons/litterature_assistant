@@ -6,6 +6,8 @@ vault_dir = "/path/to/your/vault/Scholar inbox"
 # obsidian_vault = "vault"
 # obsidian_vault_root = "/path/to/your/vault"
 data_dir = "data"
+# Machine-local queues and worker heartbeats; keep outside the synced vault.
+runtime_dir = ".runtime"
 # PDFs are saved here only after choosing Save PDF + keep summary.
 library_dir = "data/library"
 thesis_file = "thesis-context.md"
@@ -48,3 +50,14 @@ executable = "/opt/homebrew/bin/codex"
 pages_per_request = 3
 max_calls_per_run = 100
 timeout_seconds = 900
+
+# Enable on BOTH computers before using a synced library. The folder must be
+# outside the desktop client's sync selection. Every analysis needs Nextcloud.
+# ./run.sh configure-coordination --url https://cloud.example/remote.php/dav/files/USER/Scholar-analysis-coordination --username USER
+# The command prompts for an app password without echoing it and stores it in
+# private config.toml (mode 600). Never put credentials in the synced vault.
+[coordination]
+enabled = false
+# url = "https://cloud.example/remote.php/dav/files/USER/Scholar-analysis-coordination"
+# username = "USER"
+# password_env = "NEXTCLOUD_APP_PASSWORD"

@@ -20,7 +20,7 @@ DAY = "2026-10-02"
 
 
 def worker_ready(cfg):
-    save_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {"time": time.time(), "version": WORKER_VERSION})
+    save_json(cfg["runtime_dir"] / "analysis-worker" / "heartbeat.json", {"time": time.time(), "version": WORKER_VERSION})
 
 
 class ChatAgent(FakeAgent):
@@ -172,7 +172,7 @@ def test_queue_guards_worker_busy_lock_discard_and_validation(cfg):
     worker_ready(cfg)
     with pytest.raises(PipelineError, match="4,000"):
         enqueue_analysis(cfg, DAY, key, "a" * 4001)
-    with run_lock(cfg["data_dir"]), pytest.raises(PipelineError, match="already active"):
+    with run_lock(cfg["runtime_dir"]), pytest.raises(PipelineError, match="already active"):
         enqueue_analysis(cfg, DAY, key, "Read")
     enqueue_analysis(cfg, DAY, key, "")
     with pytest.raises(PipelineError, match="already active"):
@@ -188,7 +188,7 @@ def test_worker_loss_is_visible_and_retry_keeps_history(cfg):
     _, key = seed(cfg)
     worker_ready(cfg)
     enqueue_analysis(cfg, DAY, key, "Read")
-    save_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {"time": 0})
+    save_json(cfg["runtime_dir"] / "analysis-worker" / "heartbeat.json", {"time": 0})
     assert analysis_job(cfg)["status"] == "incomplete"
     assert paper_data(cfg, DAY, key)["chat"]["status"] == "incomplete"
 
@@ -490,7 +490,7 @@ def test_addition_rejects_orphan_reply_and_old_worker(cfg):
     run_requested_analysis(cfg, key, ChatAgent(cfg))
     chat = conversation(cfg, DAY, key)
     message = chat["messages"][-1]
-    save_json(cfg["data_dir"] / "analysis-worker/heartbeat.json", {"time": time.time(), "version": 2})
+    save_json(cfg["runtime_dir"] / "analysis-worker/heartbeat.json", {"time": time.time(), "version": 2})
     with pytest.raises(PipelineError, match="Analysis Worker"):
         add_to_analysis(cfg, DAY, key, message["id"])
     worker_ready(cfg)
@@ -508,9 +508,9 @@ def test_worker_stays_available_during_daily_run_and_recovers_afterward(cfg, mon
     chat = conversation(cfg, DAY, key)
     chat["status"] = "running"
     save_json(chat_path(cfg, key), chat)
-    (cfg["data_dir"] / "analysis-worker" / "heartbeat.json").unlink()
+    (cfg["runtime_dir"] / "analysis-worker" / "heartbeat.json").unlink()
     monkeypatch.setattr(workspace, "codex_executable", lambda cfg: "/fake/codex")
-    daily_lock = run_lock(cfg["data_dir"])
+    daily_lock = run_lock(cfg["runtime_dir"])
     daily_lock.__enter__()
     locked = True
 

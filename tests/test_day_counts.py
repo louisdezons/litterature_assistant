@@ -106,7 +106,7 @@ def test_remove_empty_days_works_during_analysis_without_modifying_papers(cfg):
     state, key = seed(cfg, pdf=False)
     state['digests']['2000-01-01'] = []
     save_json(cfg['data_dir'] / 'state.json', state)
-    with run_lock(cfg['data_dir']):
+    with run_lock(cfg['runtime_dir']):
         assert remove_empty_days(cfg) == {'removed': ['2000-01-01']}
         assert '2000-01-01' not in reading_days(cfg)
         assert load_json(cfg['data_dir'] / 'state.json') == state
@@ -135,7 +135,7 @@ def test_remove_empty_days_endpoint_rechecks_contents_and_requires_token(cfg):
                 assert response.status_code == 200 and response.json() == {'removed': []}
                 state['digests']['2000-01-01'] = []
                 save_json(cfg['data_dir'] / 'state.json', state)
-                with run_lock(cfg['data_dir']):
+                with run_lock(cfg['runtime_dir']):
                     response = client.post('/api/days/remove-empty', json={}, headers=headers)
                 assert response.status_code == 200 and response.json() == {'removed': ['2000-01-01']}
                 assert '2000-01-01' not in client.get('/api/days').json()['days']

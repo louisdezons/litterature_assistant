@@ -351,7 +351,7 @@ function decorateContent(){
   }
   syncStars();
 }
-function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='add'?'Preparing a short discussion takeaway…':j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):`Reading papers for ${j.day}… You can browse the notes as they update. You can discard a paper during analysis; remaining papers will continue.` : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
+function displayJob(j){job=j;$('job').hidden=j.status==='idle';$('job').textContent=j.status==='running' ? j.key?(j.mode==='add'?'Preparing a short discussion takeaway…':j.mode==='discuss'?'Codex is answering your question… The digest and scores are unchanged.':'Codex is reading the selected paper… The current digest remains available until the new analysis succeeds.'):(j.message||`Reading papers for ${j.day} on this computer…`) : j.message||'';$('analyze').disabled=busy||j.status==='running'||!day;}
 function drawDays(){
   const hadTabFocus=document.activeElement?.getAttribute('role')==='tab';
   const cleanup=$('remove-empty-days');

@@ -14,6 +14,8 @@ from .agent import CodexAgent, discuss_paper, read_paper, summarize_discussion
 from .analysis_progress import AnalysisProgress
 from .cancellation import AnalysisCancelled, analysis_lock, cancellable_analysis, check_cancelled
 from .codex_settings import REFRESH_SECONDS, refresh_catalog
+from .core import runtime_dir
+from .coordination import analysis_guard
 from .core import END, START, PipelineError, atomic_write, digest, load_json, note_with_generated, run_lock, save_json
 from .documents import crop_visual, extract, fetch_pdf
 from .notes import daily_summary, paper_note, safe_text
@@ -22,7 +24,7 @@ from .review import owned_note, paper_folder, saved_pdf, process_discard_request
 from .state import load_state, save_state
 
 
-WORKER_VERSION = 5
+WORKER_VERSION = 6
 
 
 def paper_context(cfg, day, key):
@@ -55,7 +57,7 @@ def obsidian_note_url(cfg, path):
 
 
 def prepare_personal_analysis(cfg, day, key):
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         _, path = paper_context(cfg, day, key)
         url = obsidian_note_url(cfg, path)
         old = path.read_text()
@@ -104,7 +106,17 @@ def conversation(cfg, day, key):
     for index, message in enumerate(chat["messages"]):
         # Stable IDs also make old conversations eligible for Add to analysis.
         message.setdefault("id", digest([key, index, message["role"], message["text"], message.get("time")])[:32])
+    failure = request_failure(cfg, chat)
+    if failure and chat.get("status") in ("queued", "running"):
+        chat = dict(chat, status="incomplete", error=failure["message"])
     return chat
+
+
+def request_failure(cfg, chat):
+    identifier = chat.get("request_id") or ""
+    if re.fullmatch(r"[a-f0-9]{32}", identifier):
+        return load_json(runtime_dir(cfg) / "failed-paper-requests" / f"{identifier}.json")
+    return None
 
 
 def discussion_marker(message_id):
@@ -150,7 +162,7 @@ def analysis_action(record, chat):
 
 
 def worker_available(cfg):
-    heartbeat = load_json(cfg["data_dir"] / "analysis-worker" / "heartbeat.json", {})
+    heartbeat = load_json(runtime_dir(cfg) / "analysis-worker" / "heartbeat.json", {})
     return heartbeat.get("version") == WORKER_VERSION and time.time() - heartbeat.get("time", 0) < 20
 
 
@@ -160,7 +172,7 @@ def codex_executable(cfg):
 
 
 def analysis_job(cfg):
-    job = load_json(cfg["data_dir"] / "paper-analysis-job.json", {"status": "idle"})
+    job = load_json(runtime_dir(cfg) / "paper-analysis-job.json", {"status": "idle"})
     if job["status"] == "running":
         chat = load_json(chat_path(cfg, job["key"]), {})
         if chat.get("status") not in ("queued", "running"):
@@ -180,10 +192,18 @@ def validate_request(mode, prompt):
 
 
 def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=None):
+    from .day_analysis import day_job, device_id
+    from .coordination import settings
     validate_request(mode, prompt)
-    with run_lock(cfg["data_dir"]):
+    settings(cfg)
+    if day_job(cfg)["status"] == "running":
+        raise PipelineError("A day analysis is already active. Wait for it to finish.")
+    with run_lock(runtime_dir(cfg)), analysis_guard(cfg):
         _, note = paper_context(cfg, day, key)
         chat = conversation(cfg, day, key)
+        if (chat.get("status") in ("queued", "running") and chat.get("device_id")
+                and chat["device_id"] != device_id(cfg)):
+            raise PipelineError("This paper has a request on another computer. Finish or cancel that request there before starting another.")
         if mode == "add":
             selected_exchange(chat, message_id)
             old = note.read_text()
@@ -208,13 +228,13 @@ def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=Non
         else:
             chat["analysis"] = {"status": "queued"}
             AnalysisProgress(cfg, key, source="paper", request_id=request_id, queued=True)
-        chat.update(status="queued", day=day, request_id=request_id, mode=mode)
+        chat.update(status="queued", day=day, request_id=request_id, mode=mode, device_id=device_id(cfg))
         chat.pop("error", None)
         save_json(chat_path(cfg, key), chat)
         job = {"status": "running", "day": day, "key": key, "request_id": request_id, "mode": mode,
                "message": {"discuss": "Codex is answering your question…", "add": "Preparing a short discussion takeaway…",
                            "analyze": "Codex is analyzing the selected paper…"}[mode]}
-        save_json(cfg["data_dir"] / "paper-analysis-job.json", job)
+        save_json(runtime_dir(cfg) / "paper-analysis-job.json", job)
         return job
 
 
@@ -257,7 +277,10 @@ def publish_analysis(cfg, state, key):
 
 def run_requested_analysis(cfg, key, agent=None):
     """Claim under the pipeline lock; never analyze any other paper."""
-    with analysis_lock(cfg["data_dir"]), run_lock(cfg["data_dir"]):
+    from .day_analysis import device_id
+    if load_json(chat_path(cfg, key), {}).get("device_id") != device_id(cfg):
+        return
+    with analysis_lock(runtime_dir(cfg)), run_lock(runtime_dir(cfg)), analysis_guard(cfg):
         while True:
             process_discard_requests(cfg)
             try:
@@ -349,7 +372,7 @@ def _run_requested_analysis(cfg, key, agent=None):
                 target.unlink(missing_ok=True)
     check_cancelled()
     save_json(path, chat)
-    save_json(cfg["data_dir"] / "paper-analysis-job.json",
+    save_json(runtime_dir(cfg) / "paper-analysis-job.json",
               {"status": chat["status"], "day": chat["day"], "key": key, "mode": mode,
                "message": chat.get("error", {"discuss": "Reply saved. The digest and scores are unchanged.",
                                              "add": "Discussion takeaway added to the paper note.",
@@ -358,11 +381,12 @@ def _run_requested_analysis(cfg, key, agent=None):
 
 def analysis_worker(cfg):
     """Run on the Mac; a shared filesystem queue also serves the Docker reader."""
+    from .day_analysis import device_id, run_day_request
     executable = codex_executable(cfg)
-    if not executable:
-        raise PipelineError("Codex is unavailable here. Run Analysis Worker.command on your Mac.")
-    cfg = dict(cfg, agent=dict(cfg["agent"], backend="codex", executable=executable))
-    worker_dir = cfg["data_dir"] / "analysis-worker"
+    if not executable and not shutil.which(cfg["agent"]["executable"]):
+        raise PipelineError("The reading agent is unavailable here. Start the analysis worker on your computer.")
+    local_device = device_id(cfg)
+    worker_dir = runtime_dir(cfg) / "analysis-worker"
     with run_lock(worker_dir):
         stopped = threading.Event()
 
@@ -378,21 +402,22 @@ def analysis_worker(cfg):
 
         def recover_interrupted():
             # A previous worker may have exited during a reading. Preserve the prompt and allow retry.
-            with run_lock(cfg["data_dir"]):
+            with run_lock(runtime_dir(cfg)):
                 for path in (cfg["data_dir"] / "papers").glob("*/analysis-chat.json"):
                     chat = load_json(path)
-                    if chat.get("status") == "running":
+                    if chat.get("status") == "running" and chat.get("device_id") == local_device:
                         chat.update(status="incomplete", error="The previous analysis was interrupted. Please retry.")
                         if chat.get("mode", "analyze") == "analyze":
                             chat["analysis"] = {"status": "incomplete", "error": chat["error"]}
                         elif chat.get("mode") == "add":
                             chat["addition"].update(status="incomplete", error=chat["error"])
                         save_json(path, chat)
-                        save_json(cfg["data_dir"] / "paper-analysis-job.json",
+                        save_json(runtime_dir(cfg) / "paper-analysis-job.json",
                                   {"status": "incomplete", "message": chat["error"]})
         thread = threading.Thread(target=heartbeat, daemon=True)
         thread.start()
-        threading.Thread(target=publish_models, daemon=True).start()
+        if executable:
+            threading.Thread(target=publish_models, daemon=True).start()
         print("Paper analysis worker ready. Keep this window open while using the reader.", flush=True)
         recovery_pending = True
         try:
@@ -407,12 +432,30 @@ def analysis_worker(cfg):
                         time.sleep(2)
                         continue
                     recovery_pending = False
+                try:
+                    run_day_request(cfg)
+                except PipelineError as error:
+                    if str(error) != "Another pipeline run is already active.":
+                        raise
                 for path in (cfg["data_dir"] / "papers").glob("*/analysis-chat.json"):
-                    if load_json(path, {}).get("status") == "queued":
+                    chat = load_json(path, {})
+                    if (executable and chat.get("status") == "queued" and chat.get("device_id") == local_device
+                            and isinstance(chat.get("request_id"), str)
+                            and re.fullmatch(r"[a-f0-9]{32}", chat["request_id"])
+                            and not request_failure(cfg, chat)):
                         try:
-                            run_requested_analysis(cfg, path.parent.name)
-                        except PipelineError:
-                            pass  # A scheduled run holds the lock; retry next time.
+                            paper_cfg = dict(cfg, agent=dict(cfg["agent"], backend="codex", executable=executable))
+                            run_requested_analysis(paper_cfg, path.parent.name)
+                        except PipelineError as error:
+                            if str(error) != "Another pipeline run is already active.":
+                                # Keep this failure local: a lost reservation must
+                                # not rewrite the shared conversation or notes.
+                                save_json(runtime_dir(cfg) / "paper-analysis-job.json",
+                                          {"status": "incomplete", "day": chat["day"],
+                                           "key": path.parent.name, "message": str(error)})
+                                # Do not silently retry online ownership failures.
+                                save_json(runtime_dir(cfg) / "failed-paper-requests" / f"{chat['request_id']}.json",
+                                          {"message": str(error)})
                 time.sleep(2)
         finally:
             stopped.set()

@@ -16,6 +16,8 @@ class PipelineError(Exception):
 
 
 def atomic_write(path: Path, text: str) -> None:
+    from .coordination import check_ownership
+    check_ownership(force=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".writing-")
     try:
@@ -23,6 +25,7 @@ def atomic_write(path: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        check_ownership(force=True)
         os.replace(name, path)
     finally:
         if os.path.exists(name):
@@ -53,6 +56,12 @@ def load_config(path: Path) -> dict:
         cfg[name] = (path.parent / target).resolve()
     library = Path(cfg.get("library_dir", str(cfg["data_dir"] / "library"))).expanduser()
     cfg["library_dir"] = (path.parent / library).resolve()
+    # Host and Docker mount the checkout at the same path. Never sync runtime
+    # queues or worker heartbeats with the paper library.
+    runtime = Path(cfg.get("runtime_dir", ".runtime")).expanduser()
+    cfg["runtime_dir"] = (path.parent / runtime).resolve()
+    if any(cfg["runtime_dir"].is_relative_to(cfg[name]) for name in ("data_dir", "vault_dir")):
+        raise PipelineError("runtime_dir must stay outside data_dir and vault_dir so computer-specific requests are never synced.")
     if "obsidian_vault" in cfg or "obsidian_vault_root" in cfg:
         if not all(isinstance(cfg.get(name), str) and cfg[name].strip()
                    for name in ("obsidian_vault", "obsidian_vault_root")):
@@ -83,6 +92,10 @@ def load_config(path: Path) -> dict:
         if type(agent[name]) is not int or agent[name] < 1:
             raise PipelineError(f"agent.{name} must be a positive integer.")
     return cfg
+
+
+def runtime_dir(cfg):
+    return cfg.get("runtime_dir", cfg["data_dir"])
 
 
 @contextlib.contextmanager

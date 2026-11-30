@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from .state import load_state, save_state
-from .core import PipelineError, run_lock
+from .core import runtime_dir, PipelineError, run_lock
 from .digests import track_manual_digests
 from .scholar import normalize_digest
 
@@ -187,7 +187,7 @@ def add_paper(cfg, day, link):
     if date.fromisoformat(day).isoformat() != day:
         raise PipelineError("Use a date formatted YYYY-MM-DD.")
     paper = fetch_metadata(link)
-    with run_lock(cfg["data_dir"]):
+    with run_lock(runtime_dir(cfg)):
         from .notes import daily_notes
         path = cfg["data_dir"] / "state.json"
         state = load_state(path, {"papers": {}, "digests": {}, "last_collection": None})
