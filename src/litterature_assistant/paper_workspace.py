@@ -212,7 +212,7 @@ def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=Non
             if discussion_marker(message_id) in old:
                 return {"added": True, "message_id": message_id}
         if not worker_available(cfg):
-            raise PipelineError("Start Analysis Worker.command on your Mac, then retry this analysis.")
+            raise PipelineError("Start Analysis Worker.command on this computer, then retry this analysis.")
         job = analysis_job(cfg)
         if job["status"] == "running":
             if (mode == "add" and job.get("mode") == "add" and job.get("key") == key

@@ -425,20 +425,26 @@ backend (Codex or OpenCode). Completed current analyses are reused; pending pape
 processed without collecting a new digest. Per-paper chat uses Codex. Double-click
 **Analysis Worker.command** (or run `./run.sh analysis-worker`) and leave it running while
 using the Docker reader. To keep the worker available without an open Terminal window,
-install its Mac background service once from this repository:
+install its background service once from this repository (a LaunchAgent on macOS, the
+`scholar-analysis-worker` systemd user service on Linux):
 
 ```sh
 .venv/bin/python scripts/install_analysis_worker.py
 ```
 
-The service starts immediately and at login, and restarts if it exits. Logs are in
-`logs/analysis-worker.log` and `logs/analysis-worker-error.log`. Running the installer
-again leaves an already loaded service alone, so it does not interrupt an analysis.
+The service starts immediately and at login, and restarts if it exits. On macOS, logs are
+in `logs/analysis-worker.log` and `logs/analysis-worker-error.log`; on Linux, view them
+with `journalctl --user -u scholar-analysis-worker`. Running the installer
+again leaves an already running service alone, so it does not interrupt an analysis.
 To stop and uninstall the service:
 
 ```sh
+# macOS
 launchctl bootout "gui/$(id -u)/org.scholar-inbox.analysis-worker"
 rm "$HOME/Library/LaunchAgents/org.scholar-inbox.analysis-worker.plist"
+# Linux
+systemctl --user disable --now scholar-analysis-worker.service
+rm "$HOME/.config/systemd/user/scholar-analysis-worker.service"
 ```
 
 The worker and Docker reader share machine-local `runtime_dir` (default `.runtime/`
@@ -512,9 +518,11 @@ WebDAV authentication and operations:
 
 #### Model catalog and weekly CLI upgrades
 
-The Mac worker runs `codex debug models` at startup and hourly. It shares the visible,
-image-capable models and their supported reasoning efforts with the Docker reader.
-Open **Codex settings** to see the latest list, CLI version, and catalog check time.
+The worker runs `codex debug models` at startup and hourly. It shares the visible,
+image-capable models, their descriptions and supported reasoning efforts with the Docker
+reader, along with the model named in this computer's Codex configuration.
+Open **Codex settings** to see every model with its description, what **Use Codex
+setting** currently runs, the CLI version, and the catalog check time.
 The worker keeps the last successful catalog and retries after a failed check.
 Model changes appear the next time you open the menu after a refresh.
 

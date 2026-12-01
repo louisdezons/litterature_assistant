@@ -262,6 +262,14 @@ main{padding:25px 22px 60px}
 .library-toggle.library-drop-target{background:#d5e9fc;outline:2px dashed var(--accent);outline-offset:-2px}
 .library-paper-dragging{opacity:.5}
 dialog select{display:block;width:100%;min-width:0;margin-top:9px;border:1px solid #cad9e9;border-radius:10px;background:white;color:var(--ink);padding:12px;font:inherit;font-weight:400}
+.model-list{border:0;padding:0;margin:23px 0;min-width:0;max-height:42vh;overflow-y:auto}
+.model-list legend{font-size:.8rem;font-weight:600;padding:0;margin-bottom:9px}
+dialog label.model-option{display:flex;align-items:flex-start;gap:11px;margin:0 0 7px;padding:11px 12px;border:1px solid #cad9e9;border-radius:10px;background:white;font-weight:400;cursor:pointer}
+dialog .model-option input{display:inline-block;flex:none;width:auto;margin:3px 0 0;padding:0}
+.model-option:has(input:checked){background:var(--tint);border-color:var(--accent)}
+.model-option:has(input:disabled){cursor:default;opacity:.6}
+.model-option strong,.model-option small{display:block;overflow-wrap:anywhere}
+.model-option small{color:var(--muted);font-size:.75rem;line-height:1.5;margin-top:2px}
 #move-library-error{color:var(--red)}
 a.library-paper:hover,.library-paper[aria-current=page]{background:var(--tint);color:var(--accent)}
 .library-paper[aria-current=page]{font-weight:600}

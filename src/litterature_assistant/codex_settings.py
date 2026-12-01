@@ -1,7 +1,10 @@
 """Shared Codex preferences and the catalog published by the analysis worker."""
 import json
+import os
+from pathlib import Path
 import subprocess
 import time
+import tomllib
 
 from .core import runtime_dir, PipelineError, load_json, save_json
 
@@ -18,6 +21,19 @@ def catalog(cfg):
                      {"models": [], "updated": 0, "version": ""})
 
 
+def configured_default():
+    """What "Use Codex setting" runs on this computer, when its Codex config names a model."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        config = tomllib.loads((home / "config.toml").read_text())
+    except (OSError, ValueError):
+        return {}
+    model, effort = config.get("model"), config.get("model_reasoning_effort", "")
+    if not isinstance(model, str) or not isinstance(effort, str):
+        return {}
+    return {"model": model, "effort": effort}
+
+
 def refresh_catalog(cfg, executable):
     def output(*args):
         return subprocess.run([executable, *args], check=True, capture_output=True,
@@ -30,11 +46,13 @@ def refresh_catalog(cfg, executable):
             if item.get("visibility") != "list" or "image" not in item.get("input_modalities", []):
                 continue
             models.append({"id": item["slug"], "name": item.get("display_name") or item["slug"],
+                           "description": item.get("description") or "",
                            "efforts": [level["effort"] for level in item["supported_reasoning_levels"]]})
         if not models:
             return False
         save_json(runtime_dir(cfg) / "analysis-worker" / "codex-models.json",
-                  {"updated": time.time(), "version": version, "models": models})
+                  {"updated": time.time(), "version": version, "models": models,
+                   "default": configured_default()})
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
     return True

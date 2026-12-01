@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the per-user Mac analysis worker for the Docker reader."""
+"""Install this computer's background analysis worker for the Docker reader."""
 import argparse
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import sys
 
 
 LABEL = "org.scholar-inbox.analysis-worker"
+UNIT = "scholar-analysis-worker.service"
 
 
 def launch_agent(root):
@@ -29,17 +30,47 @@ def launch_agent(root):
     }
 
 
+def systemd_unit(root):
+    command = str(root / "run.sh").replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f"""[Unit]
+Description=Scholar reading room analysis worker
+
+[Service]
+ExecStart="{command}" analysis-worker
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def install_linux(root):
+    destination = Path.home() / ".config/systemd/user" / UNIT
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(systemd_unit(root))
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", UNIT], check=True)
+    # Starting leaves an already running worker alone, so no analysis is interrupted.
+    subprocess.run(["systemctl", "--user", "start", UNIT], check=True)
+    print("Installed the analysis worker. It starts now and at login, and restarts if it exits.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--print", action="store_true", help="Print the plist without installing")
+    parser.add_argument("--print", action="store_true", help="Print the service definition without installing")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    payload = plistlib.dumps(launch_agent(root))
+    linux = sys.platform.startswith("linux")
+    payload = systemd_unit(root).encode() if linux else plistlib.dumps(launch_agent(root))
     if args.print:
         print(payload.decode())
         return
+    if linux:
+        return install_linux(root)
     if sys.platform != "darwin":
-        parser.error("Install the analysis worker on your Mac.")
+        parser.error("The analysis worker service supports macOS and Linux.")
     domain = f"gui/{os.getuid()}"
     target = f"{domain}/{LABEL}"
     if subprocess.run(["launchctl", "print", target], capture_output=True).returncode == 0:

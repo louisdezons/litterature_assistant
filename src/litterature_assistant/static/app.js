@@ -25,8 +25,20 @@ function notice(message, error=false){$('notice').textContent=message;$('notice'
 const codexDialog = $('codex-dialog'), codexModel = $('codex-model'), codexEffort = $('codex-effort');
 let codexModels = [], settingsLoad = 0;
 
+const chosenCodexModel = () => codexModel.querySelector('input:checked')?.value || '';
+function addCodexModel(id, name, description, checked) {
+  const option = el('label', undefined, 'model-option'), input = document.createElement('input');
+  const text = el('span');
+  input.type = 'radio';
+  input.name = 'codex-model';
+  input.value = id;
+  input.checked = checked;
+  text.append(el('strong', name), el('small', description));
+  option.append(input, text);
+  codexModel.append(option);
+}
 function showCodexEfforts(selected = '') {
-  const model = codexModels.find(item => item.id === codexModel.value);
+  const model = codexModels.find(item => item.id === chosenCodexModel());
   codexEffort.replaceChildren(new Option('Use Codex setting', ''));
   for (const effort of model?.efforts || []) codexEffort.add(new Option(effort, effort));
   codexEffort.value = model?.efforts.includes(selected) ? selected : '';
@@ -39,7 +51,7 @@ $('open-codex-settings').onclick = async () => {
   const status = $('codex-catalog-status'), error = $('codex-settings-error');
   error.hidden = true;
   status.textContent = 'Loading models…';
-  codexModel.replaceChildren();
+  codexModel.replaceChildren(codexModel.firstElementChild);
   codexEffort.replaceChildren();
   codexModel.disabled = codexEffort.disabled = $('save-codex-settings').disabled = true;
   codexDialog.showModal();
@@ -47,15 +59,18 @@ $('open-codex-settings').onclick = async () => {
     const data = await api('/api/codex-settings');
     if (request !== settingsLoad) return;
     codexModels = data.models;
-    codexModel.add(new Option('Use Codex setting', ''));
-    for (const model of codexModels) codexModel.add(new Option(model.name, model.id));
     const {model, effort} = data.selection;
     const saved = codexModels.find(item => item.id === model);
-    codexModel.value = saved ? model : '';
+    const inherited = data.default?.model
+      ? 'Currently ' + [data.default.model, data.default.effort].filter(Boolean).join(' · ') + ', from the Codex CLI configuration on this computer.'
+      : 'The model configured in the Codex CLI on this computer.';
+    addCodexModel('', 'Use Codex setting', inherited, !saved);
+    for (const item of codexModels) addCodexModel(item.id, item.name, [item.id, item.description].filter(Boolean).join(' · '), item === saved);
     showCodexEfforts(effort);
+    codexModel.querySelector('input:checked').scrollIntoView({block: 'nearest'});
     status.textContent = data.updated
       ? data.version + ' · Catalog checked ' + new Date(data.updated * 1000).toLocaleString()
-      : 'Start the Mac analysis worker to load the model list.';
+      : 'Start the analysis worker on this computer to load the models its Codex CLI offers.';
     if (model && (!saved || (effort && !saved.efforts.includes(effort)))) {
       error.textContent = 'Saved choice (' + [model, effort].filter(Boolean).join(', ') + ') is unavailable. Choose and save a new setting.';
       error.hidden = false;
@@ -71,7 +86,7 @@ $('codex-settings-form').onsubmit = async event => {
   const save = $('save-codex-settings');
   save.disabled = true;
   try {
-    await api('/api/codex-settings', {model: codexModel.value, effort: codexEffort.value});
+    await api('/api/codex-settings', {model: chosenCodexModel(), effort: codexEffort.value});
     codexDialog.close();
     notice('Codex settings saved for the next analysis.');
   } catch (err) {

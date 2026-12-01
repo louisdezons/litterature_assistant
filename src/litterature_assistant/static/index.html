@@ -17,9 +17,9 @@
   </header>
   <dialog id="codex-dialog" aria-labelledby="codex-title">
     <div class="dialog-head"><h2 id="codex-title">Codex settings</h2><button type="button" id="close-codex-settings" class="quiet" aria-label="Close Codex settings">✕</button></div>
-    <p>Choose the model and reasoning effort for the next paper analysis or discussion.</p>
+    <p>Choose the model and reasoning effort that run the next paper analysis or discussion.</p>
     <form id="codex-settings-form">
-      <label>Model<select id="codex-model"></select></label>
+      <fieldset id="codex-model" class="model-list"><legend>Model</legend></fieldset>
       <label>Reasoning effort<select id="codex-effort"></select></label>
       <p id="codex-catalog-status" class="hint" role="status"></p>
       <p id="codex-settings-error" role="alert" hidden></p>
