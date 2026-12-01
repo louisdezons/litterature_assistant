@@ -556,16 +556,25 @@ Each date tab opens its `Summary.md`; click a title or the paper list to open th
 corresponding detailed Markdown note, including personal annotations and local figures.
 Notes refresh automatically while analysis runs.
 
-**Open saved PDF** opens the original library file in the Mac's default PDF app.
-Save highlights in that app to keep them with the library copy. The native Mac reader
-opens files directly. For the Docker reader, install the Mac helper once from this repository:
+**Open saved PDF** opens the original library file in this computer's PDF app: the
+system default (`open` on macOS, `xdg-open` on Linux), or the app named by the optional
+`pdf_viewer` setting in private `config.toml`. For example, `pdf_viewer = "evince"` selects
+Ubuntu's Document Viewer whatever the system default is. The setting is per computer.
+Save highlights in that app to keep them with the library copy. A native reader running
+in your desktop session opens files directly. For the Docker reader, install this
+computer's helper once from this repository:
 
 ```sh
 .venv/bin/python scripts/install_pdf_opener.py
 ```
 
-The helper starts at login and accepts only saved-paper identifiers through the shared
-data folder; it does not listen on a network port. Re-run the installer after helper changes.
+The helper starts at login (a LaunchAgent on macOS, the `scholar-pdf-opener` systemd user
+service on Linux) and accepts only saved-paper identifiers through the machine-local
+`runtime_dir`, so a synced library never opens a PDF on the other computer. It does not
+listen on a network port. Re-run the installer after helper changes, and restart the reader
+and helper together after upgrading from the old data-directory queue or changing
+`pdf_viewer`. On Linux, view its log with `journalctl --user -u scholar-pdf-opener` and
+remove it with `systemctl --user disable --now scholar-pdf-opener`.
 Command-click or use the link's context menu to open the browser PDF when needed.
 
 On a paper's detailed reading, **Write my analysis in Obsidian** prepares a **My analysis**

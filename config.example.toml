@@ -10,6 +10,9 @@ data_dir = "data"
 runtime_dir = ".runtime"
 # PDFs are saved here only after choosing Save PDF + keep summary.
 library_dir = "data/library"
+# Optional, per computer: the app used by Open saved PDF, as a command name or
+# absolute path. Default: the system default PDF app (open on macOS, xdg-open on Linux).
+# pdf_viewer = "evince"
 thesis_file = "thesis-context.md"
 language = "English"
 timezone = "Europe/Paris"

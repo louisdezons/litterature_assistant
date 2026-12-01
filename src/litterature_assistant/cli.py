@@ -37,7 +37,7 @@ def main():
     coordination = commands.add_parser("configure-coordination", help="Set up Nextcloud agent exclusion with a hidden app-password prompt")
     coordination.add_argument("--url", help="WebDAV URL of a dedicated coordination folder outside desktop sync")
     coordination.add_argument("--username")
-    commands.add_parser("pdf-opener", help="Open saved PDFs requested by the Docker reader in the Mac default app")
+    commands.add_parser("pdf-opener", help="Open saved PDFs requested by the Docker reader in this computer’s PDF app")
     commands.add_parser("scheduled-run", help="Run the latest due weekday digest once, with wake/login catch-up")
     browser = commands.add_parser("browse", help="Open the local browser app for daily reading and review")
     browser.add_argument("--port", type=int, default=8765)

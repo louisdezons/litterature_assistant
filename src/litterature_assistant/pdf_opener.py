@@ -1,10 +1,12 @@
-"""Open library PDFs on the Mac, including requests from the Docker reader."""
+"""Open library PDFs in a desktop PDF app, including requests from the Docker reader."""
+import os
+import shutil
 import subprocess
 import sys
 import time
 from uuid import uuid4
 
-from .core import PipelineError, load_json, run_lock, save_json
+from .core import PipelineError, load_json, run_lock, runtime_dir, save_json
 from .personal_notes import discover_notes
 from .review import saved_pdf
 from .state import load_state
@@ -30,25 +32,57 @@ def pdf_path(cfg, key):
     return path.resolve()
 
 
-def open_on_mac(cfg, key):
-    if sys.platform != "darwin":
-        raise PipelineError("The PDF opener must run on your Mac.")
-    path = pdf_path(cfg, key)
+_viewers = []  # Viewers still running, kept only so finished ones are reaped.
+
+
+def has_desktop():
+    """False in the Docker reader, which must ask this computer's helper instead."""
+    return sys.platform == "darwin" or bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+
+
+def queue_dir(cfg):
+    # Machine-local: a synced library must never open PDFs on another computer.
+    return runtime_dir(cfg) / "pdf-opener"
+
+
+def launch(command):
+    """Start a viewer that may stay in the foreground until its window closes."""
+    _viewers[:] = [process for process in _viewers if process.poll() is None]
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
     try:
-        subprocess.run(["/usr/bin/open", str(path)], check=True, capture_output=True, timeout=5)
+        if process.wait(timeout=1):
+            raise OSError("The viewer exited with an error.")
+    except subprocess.TimeoutExpired:
+        _viewers.append(process)
+
+
+def open_locally(cfg, key):
+    if not has_desktop():
+        raise PipelineError("The PDF opener must run in your desktop session.")
+    path = pdf_path(cfg, key)
+    viewer = cfg.get("pdf_viewer")
+    try:
+        if viewer or sys.platform != "darwin":
+            executable = shutil.which(viewer or "xdg-open")
+            if not executable:
+                raise OSError("The viewer is not installed.")
+            launch([executable, str(path)])
+        else:
+            subprocess.run(["/usr/bin/open", str(path)], check=True, capture_output=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
-        raise PipelineError("macOS could not open the PDF. Check your default PDF app and retry.") from None
+        raise PipelineError("Could not open the PDF. Check your PDF app (pdf_viewer in config.toml) and retry.") from None
     return {"opened": True}
 
 
 def request_open(cfg, key):
     pdf_path(cfg, key)
-    if sys.platform == "darwin":
-        return open_on_mac(cfg, key)
-    folder = cfg["data_dir"] / "pdf-opener"
+    if has_desktop():
+        return open_locally(cfg, key)
+    folder = queue_dir(cfg)
     heartbeat = load_json(folder / "heartbeat.json", {})
     if time.time() - heartbeat.get("time", 0) > 15:
-        raise PipelineError("The Mac PDF opener is unavailable. Run scripts/install_pdf_opener.py on your Mac.")
+        raise PipelineError("The PDF opener is unavailable. Run scripts/install_pdf_opener.py on this computer.")
     identifier = uuid4().hex
     request = folder / "requests" / f"{identifier}.json"
     reply = folder / "replies" / request.name
@@ -62,20 +96,20 @@ def request_open(cfg, key):
                     raise PipelineError(result["error"])
                 return result
             time.sleep(.1)
-        raise PipelineError("The Mac PDF opener did not respond. Please retry.")
+        raise PipelineError("The PDF opener did not respond. Please retry.")
     finally:
         request.unlink(missing_ok=True)
         reply.unlink(missing_ok=True)
 
 
 def process_requests(cfg):
-    folder = cfg["data_dir"] / "pdf-opener"
+    folder = queue_dir(cfg)
     for path in sorted((folder / "requests").glob("*.json")):
         try:
             request = load_json(path)
             if request["expires"] < time.time():
                 continue  # Never open old clicks after a restart or wake.
-            result = open_on_mac(cfg, request["key"])
+            result = open_locally(cfg, request["key"])
         except PipelineError as error:
             result = {"error": str(error)}
         except (OSError, ValueError, KeyError, TypeError):
@@ -92,9 +126,9 @@ def process_requests(cfg):
 
 
 def pdf_opener(cfg):
-    if sys.platform != "darwin":
-        raise PipelineError("The PDF opener must run on your Mac.")
-    folder = cfg["data_dir"] / "pdf-opener"
+    if not has_desktop():
+        raise PipelineError("The PDF opener must run in your desktop session.")
+    folder = queue_dir(cfg)
     with run_lock(folder):
         last_heartbeat = 0
         try:

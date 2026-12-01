@@ -70,6 +70,8 @@ def load_config(path: Path) -> dict:
         cfg["obsidian_vault_root"] = (path.parent / target).resolve()
         if not cfg["vault_dir"].is_relative_to(cfg["obsidian_vault_root"]):
             raise PipelineError("vault_dir must be inside obsidian_vault_root.")
+    if "pdf_viewer" in cfg and not (isinstance(cfg["pdf_viewer"], str) and cfg["pdf_viewer"].strip()):
+        raise PipelineError("pdf_viewer must be a PDF app's command name or absolute path.")
     ZoneInfo(cfg.get("timezone", "Europe/Paris"))
     for name in ("lookback_days", "max_pdf_mb", "max_pdf_pages"):
         if type(cfg[name]) is not int or cfg[name] < 1:
