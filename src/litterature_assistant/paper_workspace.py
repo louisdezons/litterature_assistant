@@ -198,7 +198,8 @@ def enqueue_analysis(cfg, day, key, prompt="", *, mode="analyze", message_id=Non
     settings(cfg)
     if day_job(cfg)["status"] == "running":
         raise PipelineError("A day analysis is already active. Wait for it to finish.")
-    with run_lock(runtime_dir(cfg)), analysis_guard(cfg):
+    # A click must not hang for the whole outage wait of a background run.
+    with run_lock(runtime_dir(cfg)), analysis_guard(cfg, interactive=True):
         _, note = paper_context(cfg, day, key)
         chat = conversation(cfg, day, key)
         if (chat.get("status") in ("queued", "running") and chat.get("device_id")

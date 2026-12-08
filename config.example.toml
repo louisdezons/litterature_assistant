@@ -64,3 +64,6 @@ enabled = false
 # url = "https://cloud.example/remote.php/dav/files/USER/Scholar-analysis-coordination"
 # username = "USER"
 # password_env = "NEXTCLOUD_APP_PASSWORD"
+# Minutes a run waits for an unreachable Nextcloud before stopping (0 stops at once).
+# Nothing is published while waiting. Clicks in the reading room wait 20 seconds at most.
+# outage_wait_minutes = 30

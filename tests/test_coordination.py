@@ -20,6 +20,8 @@ class Server:
         self.folder_exists = False
         self.owner = None
         self.offline = False
+        self.unavailable = 0  # Next requests answered 503, as in maintenance mode.
+        self.lose_reply_to = set()  # Methods applied once whose reply never arrives.
         self.calls = []
 
     def handle(self, request):
@@ -27,38 +29,75 @@ class Server:
             self.calls.append((request.method, request.url.path))
             if self.offline:
                 raise httpx.ConnectError('offline', request=request)
-            if request.url.path in ('/', '/coordination'):
-                if request.method == 'MKCOL':
-                    self.folder_exists = True
-                    return httpx.Response(201)
-                assert request.method == 'PROPFIND'
-                if request.url.path == '/coordination' and not self.folder_exists:
-                    return httpx.Response(404)
-                return httpx.Response(207, content=(
-                    b'<multistatus xmlns="DAV:"><response><propstat><prop><resourcetype>'
-                    b'<collection/></resourcetype></prop></propstat></response></multistatus>'))
+            if self.unavailable:
+                self.unavailable -= 1
+                return httpx.Response(503)
+            response = self.answer(request)
+            if request.method in self.lose_reply_to:
+                self.lose_reply_to.remove(request.method)
+                raise httpx.ReadTimeout('reply lost', request=request)
+            return response
+
+    def answer(self, request):
+        if request.url.path in ('/', '/coordination'):
             if request.method == 'MKCOL':
-                if self.exists:
-                    return httpx.Response(405)
-                self.exists = True
+                self.folder_exists = True
                 return httpx.Response(201)
-            if request.method == 'PROPFIND':
-                return httpx.Response(207 if self.exists else 404)
-            if request.method == 'PUT':
-                self.owner = json.loads(request.content)
-                return httpx.Response(201)
-            if request.method == 'GET':
-                return httpx.Response(200, json=self.owner) if self.owner else httpx.Response(404)
-            if request.method == 'DELETE':
-                self.exists, self.owner = False, None
-                return httpx.Response(204)
-            raise AssertionError(request.method)
+            assert request.method == 'PROPFIND'
+            if request.url.path == '/coordination' and not self.folder_exists:
+                return httpx.Response(404)
+            return httpx.Response(207, content=(
+                b'<multistatus xmlns="DAV:"><response><propstat><prop><resourcetype>'
+                b'<collection/></resourcetype></prop></propstat></response></multistatus>'))
+        if request.method == 'MKCOL':
+            if self.exists:
+                return httpx.Response(405)
+            self.exists = True
+            return httpx.Response(201)
+        if request.method == 'PROPFIND':
+            return httpx.Response(207 if self.exists else 404)
+        if request.method == 'PUT':
+            self.owner = json.loads(request.content)
+            return httpx.Response(201)
+        if request.method == 'GET':
+            return httpx.Response(200, json=self.owner) if self.owner else httpx.Response(404)
+        if request.method == 'DELETE':
+            self.exists, self.owner = False, None
+            return httpx.Response(204)
+        raise AssertionError(request.method)
+
+
+class Clock:
+    """Replaces time in the coordination module: sleeping only advances the clock."""
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+        self.on_sleep = lambda: None
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+        self.on_sleep()
+
+
+@pytest.fixture
+def clock(cfg, server, monkeypatch):
+    cfg['coordination']['outage_wait_minutes'] = 30
+    result = Clock()
+    monkeypatch.setattr('litterature_assistant.coordination.time', result)
+    return result
+
+
+RECEIPT = 'coordination-receipt.json'
 
 
 @pytest.fixture
 def server(cfg, monkeypatch):
     cfg['coordination'] = {'enabled': True, 'url': 'https://cloud.example/coordination',
-                           'username': 'reader', 'app_password': 'test-only'}
+                           'username': 'reader', 'app_password': 'test-only', 'outage_wait_minutes': 0}
     result = Server()
     client = httpx.Client
     monkeypatch.setattr('litterature_assistant.coordination.httpx.Client',
@@ -157,6 +196,133 @@ def test_lost_connection_during_reading_cannot_replace_previous_result(cfg, serv
     assert (cfg['vault_dir'] / '2026-10-02/A terrain paper.md').read_bytes() == before
     assert 'result' not in next(iter(load_json(cfg['data_dir'] / 'state.json')['papers'].values()))
     assert server.exists
+
+
+def test_next_run_releases_the_reservation_of_a_stopped_run(cfg, server):
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg):
+            stopped = server.owner['token']
+            server.offline = True
+            check_ownership(force=True)
+    assert server.exists and (cfg['runtime_dir'] / RECEIPT).exists()
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg):
+            pytest.fail('Ran without a verified reservation')
+    assert server.owner['token'] == stopped  # Still unreachable: nothing was given up.
+    server.offline = False
+    with analysis_guard(cfg):
+        assert server.owner['token'] != stopped
+        save_json(cfg['data_dir'] / 'result.json', {'new': True})
+    assert not server.exists
+    assert not (cfg['runtime_dir'] / RECEIPT).exists()
+
+
+def test_unreachable_start_does_not_block_the_next_run(cfg, server):
+    server.offline = True
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg):
+            pytest.fail('Ran without a reservation')
+    server.offline = False
+    with analysis_guard(cfg):
+        assert server.exists
+    assert not server.exists
+
+
+def test_stale_receipt_never_releases_a_peer(cfg, server):
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg):
+            server.offline = True
+            check_ownership(force=True)
+    # The abandoned lock is removed by hand, then the other computer reserves.
+    server.offline, server.exists, server.owner = False, False, None
+    peer = dict(cfg, data_dir=cfg['root'] / 'peer-data', runtime_dir=cfg['root'] / 'peer-runtime')
+    with analysis_guard(peer):
+        owner = server.owner.copy()
+        with pytest.raises(PipelineError, match='Another computer'):
+            with analysis_guard(cfg):
+                pytest.fail('Took over a peer reservation')
+        assert server.exists and server.owner == owner
+        assert not (cfg['runtime_dir'] / RECEIPT).exists()
+        assert ('DELETE', '/coordination/analysis-lock') not in server.calls
+    assert not server.exists
+
+
+def test_lock_without_owner_record_is_never_released_automatically(cfg, server):
+    server.lose_reply_to = {'MKCOL'}  # Created on the server, but we cannot know it.
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg):
+            pytest.fail('Ran without a confirmed reservation')
+    assert server.exists and server.owner is None
+    for retry in (lambda: analysis_guard(cfg).__enter__(), lambda: recover_lock(cfg)):
+        with pytest.raises(PipelineError, match='without an owner record'):
+            retry()
+        assert server.exists and (cfg['runtime_dir'] / RECEIPT).exists()
+    server.exists = False  # The documented manual removal.
+    with analysis_guard(cfg):
+        assert server.owner
+
+
+def test_outage_is_waited_out_before_publishing(cfg, server, clock):
+    target = cfg['data_dir'] / 'result.json'
+    def back_after_a_while():
+        server.offline = clock.now < 1000 + 600
+    clock.on_sleep = back_after_a_while
+    with analysis_guard(cfg):
+        server.offline = True
+        clock.now += 5
+        check_ownership()  # Polling tolerates the outage; the agent keeps reading.
+        assert not target.exists() and not clock.sleeps
+        save_json(target, {'verified': True})
+        assert clock.now >= 1000 + 600 and max(clock.sleeps) <= 30
+    assert load_json(target) == {'verified': True}
+    assert not server.exists
+    assert not (cfg['runtime_dir'] / RECEIPT).exists()
+
+
+@pytest.mark.parametrize('forced', [False, True])
+def test_long_outage_stops_the_run_and_keeps_the_receipt(cfg, server, clock, forced):
+    target = cfg['data_dir'] / 'result.json'
+    with pytest.raises(CoordinationLost, match='unreachable'):
+        with analysis_guard(cfg):
+            server.offline = True
+            if forced:
+                save_json(target, {'unverified': True})
+            while True:
+                clock.now += 5
+                check_ownership()
+    assert 1000 + 30 * 60 <= clock.now <= 1000 + 31 * 60
+    assert not target.exists()
+    assert server.exists and (cfg['runtime_dir'] / RECEIPT).exists()
+
+
+def test_reservation_survives_maintenance_and_lost_replies(cfg, server, clock):
+    server.unavailable = 3
+    with analysis_guard(cfg):
+        assert server.exists and len(clock.sleeps) >= 1
+        server.unavailable = 2
+        save_json(cfg['data_dir'] / 'result.json', {'verified': True})
+        server.lose_reply_to = {'DELETE'}
+    assert not server.exists
+    assert not (cfg['runtime_dir'] / RECEIPT).exists()
+    # The lost DELETE was verified, not repeated: a repeat could hit a peer's new lock.
+    assert server.calls.count(('DELETE', '/coordination/analysis-lock')) == 1
+
+
+def test_click_waits_only_briefly_for_nextcloud(cfg, server, clock):
+    server.offline = True
+    with pytest.raises(CoordinationLost):
+        with analysis_guard(cfg, interactive=True):
+            pytest.fail('Ran without a reservation')
+    assert clock.now - 1000 <= 21
+
+
+@pytest.mark.parametrize('value', [-1, True, 'soon', float('nan'), 100000])
+def test_outage_wait_must_be_a_sane_number_of_minutes(cfg, server, value):
+    cfg['coordination']['outage_wait_minutes'] = value
+    with pytest.raises(PipelineError, match='outage_wait_minutes'):
+        with analysis_guard(cfg):
+            pytest.fail('Accepted an invalid wait')
+    assert not server.calls
 
 
 def test_configuration_preserves_notes_connection_and_keeps_secret_private(cfg, server, monkeypatch):

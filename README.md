@@ -488,22 +488,34 @@ Requests run only on the computer whose reading room received the click. When us
 remote browser, this means the reading-room host, not the browser’s hardware.
 
 The worker checks ownership while running Codex and before publishing JSON/Markdown.
-On connection/ownership failure, it stops publishing further results. Completed results
-already published while it held the reservation remain. The reservation **never expires
-or changes owner automatically**. If a process crashes or loses connectivity, other
-computers remain blocked. On the original computer, after stopping its active analysis
-and restoring connectivity, run:
+The reservation **never expires or changes owner automatically**, so an unreachable
+Nextcloud (connection failure, timeout, HTTP 5xx such as maintenance mode, or 429) is
+waited out instead of ending the run: the reading agent keeps working, but nothing is
+published until ownership is verified again. A notice with the cause is printed when
+the wait starts and ends. `outage_wait_minutes` in `[coordination]` sets how long a run
+waits (default 30; `0` stops at once); a click in the reading room waits 20 seconds at
+most. On ownership change, or when the wait runs out, the run stops publishing.
+Completed results already published while it held the reservation remain.
+
+A run that stops this way, or crashes, leaves its reservation on the server and a
+receipt in `.runtime/`. Other computers remain blocked, but **the next run on the same
+computer releases that reservation by itself** before reserving again, once Nextcloud
+answers. This is safe because the local lease proves that the stopped run is gone, and
+only the reservation whose owner token matches the receipt is deleted. To unblock the
+other computer without starting an analysis, release it explicitly:
 
 ```sh
 ./run.sh recover-analysis-lock
 ```
 
-Recovery requires the local receipt and matching server owner token, and refuses while
-a local analysis still holds its lock. It cannot remove a peer’s reservation. If a
-network failure happened between creating the lock folder and saving its owner token,
-automatic recovery deliberately refuses: stop agents on both computers, verify no run
-remains, then remove the abandoned `analysis-lock` folder in Nextcloud and retry recovery.
-Never delete an active server lock or copy `.runtime/` to another computer.
+Release requires the local receipt and matching server owner token, and refuses while
+a local analysis still holds its lock. It cannot remove a peer’s reservation: if another
+run has reserved since, the stale receipt is simply dropped. One case stays manual. If
+the connection failed between creating the lock folder and saving its owner token, the
+folder has no owner record and runs stop with an error saying so: stop agents on both
+computers, verify no run remains, then remove the abandoned `analysis-lock` folder in
+Nextcloud and retry. Never delete an active server lock or copy `.runtime/` to another
+computer.
 
 This excludes concurrent **agent runs**, not all Nextcloud edits. Wait for Nextcloud to
 finish uploading on the previous computer and downloading on the next before starting
